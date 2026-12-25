@@ -1,16 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Search, Wallet, Smartphone, QrCode, X, Monitor, Laptop, AlertTriangle, Check, CheckCircle2,
-  XCircle, Clock, CreditCard, Hash, User, Mail, Phone, Facebook, Instagram, Link,
-  ChevronRight, AlertCircle, ArrowRight, ShieldCheck, Zap, Info, Moon, Sun, Home, Menu,
-  Plus, Trash2, Edit3, Save, Lock, Unlock, Settings, Headphones, ClipboardList, LogOut,
-  Eye, EyeOff, Download
+  Search, Wallet, Smartphone, X, Lock, Unlock, Headphones, ClipboardList, LogOut,
+  Plus, Trash2, Edit3, Eye, EyeOff, Download, Moon, Sun, Menu, Hash,
+  Facebook, Instagram, Check, CheckCircle2, XCircle, ChevronRight, ChevronLeft
 } from 'lucide-react';
 import { 
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, EXCHANGE_RATE, CASH_FEE_EGP, VODAFONE_NUMBER, 
-  VODAFONE_QR_URL, BINANCE_ID, BINANCE_QR_URL, INSTAPAY_NUMBER, INSTAPAY_LOGO_URL, 
-  WHATSAPP_LINK, productsData, translations 
+  BINANCE_ID, INSTAPAY_NUMBER, WHATSAPP_LINK, productsData, translations 
 } from './constants';
 import { Product, Language, Currency, OrderStatus, RemoteTool, PaymentType, Order } from './types';
 import {
@@ -24,6 +21,9 @@ import {
   updateOrderStatusInDb,
   TOOL_PERMANENT_IMAGES
 } from './firebase';
+import { ProductCard } from './components/ProductCard';
+
+type StoreCategoryFilter = Product['category'];
 
 const getSafeProductImage = (prod: Product | { id?: number; image?: string } | null | undefined): string => {
   const defaultIcon = './ws-icon.svg';
@@ -52,7 +52,12 @@ export default function App() {
   const [isDarkMode, setIsDarkMode] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'home' | 'orders' | 'support' | 'admin'>('home');
-  const [homeCategory, setHomeCategory] = useState<Product['category']>('rent');
+  const [homeCategory, setHomeCategory] = useState<StoreCategoryFilter>('rent');
+  const [sortBy, setSortBy] = useState<'featured' | 'price_asc' | 'price_desc'>('featured');
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDarkMode);
+  }, [isDarkMode]);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -225,13 +230,13 @@ export default function App() {
     if (isDarkMode) {
       root.classList.add('dark');
       document.body.classList.add('dark');
-      document.body.style.backgroundColor = '#060B18';
-      document.body.style.color = '#f8fafc';
+      document.body.style.backgroundColor = '#0F1115';
+      document.body.style.color = '#F1F5F9';
     } else {
       root.classList.remove('dark');
       document.body.classList.remove('dark');
-      document.body.style.backgroundColor = '#f8fafc';
-      document.body.style.color = '#0f172a';
+      document.body.style.backgroundColor = '#F8FAFC';
+      document.body.style.color = '#0F172A';
     }
   }, [isDarkMode]);
 
@@ -637,905 +642,1222 @@ export default function App() {
     }
   };
 
-  const sidebarItems = [
-    { id: 'home', label: lang === 'ar' ? 'الرئيسية' : 'Home', icon: <Home size={18} /> },
-    { id: 'orders', label: lang === 'ar' ? 'سجل الطلبات' : 'Order History', icon: <ClipboardList size={18} /> },
-    { id: 'support', label: lang === 'ar' ? 'الدعم الفني' : 'Technical Support', icon: <Headphones size={18} /> },
-    ...(isAdminTabVisible || isAdminLoggedIn ? [{ id: 'admin', label: lang === 'ar' ? 'لوحة الإدارة' : 'Admin Panel', icon: <Settings size={18} /> }] : []),
+  const handleOpenProduct = (product: Product) => {
+    const available = product.isAvailable !== false;
+    if (!available) {
+      alert(
+        lang === 'ar'
+          ? 'هذه الأداة غير متوفرة حالياً، يرجى التواصل مع الدعم الفني لتفعيلها.'
+          : 'This tool is currently unavailable. Please contact support to activate it.'
+      );
+      return;
+    }
+    setSelectedProduct(product);
+    setOrderSuccess(false);
+    setQuantity(product.minQty || 1);
+    setSelectedSize("");
+    setDownloadLink(product.downloadLink || "");
+    setSn("");
+    setUsername("");
+    setEmail("");
+  };
+
+  const navItems = [
+    { id: 'home' as const, label: lang === 'ar' ? 'المتجر' : 'Store' },
+    { id: 'orders' as const, label: lang === 'ar' ? 'طلباتي' : 'Orders' },
+    { id: 'support' as const, label: lang === 'ar' ? 'الدعم' : 'Support' },
+    ...(isAdminTabVisible || isAdminLoggedIn
+      ? [{ id: 'admin' as const, label: lang === 'ar' ? 'الإدارة' : 'Admin' }]
+      : []),
   ];
 
+  const sortProducts = (items: Product[]) =>
+    [...items].sort((a, b) => {
+      const availA = a.isAvailable !== false ? 0 : 1;
+      const availB = b.isAvailable !== false ? 0 : 1;
+      if (availA !== availB) return availA - availB;
+      if (sortBy === 'price_asc') return a.priceUsd - b.priceUsd;
+      if (sortBy === 'price_desc') return b.priceUsd - a.priceUsd;
+      const orderA = a.sortOrder !== undefined ? a.sortOrder : 9999;
+      const orderB = b.sortOrder !== undefined ? b.sortOrder : 9999;
+      if (orderA !== orderB) return orderA - orderB;
+      if (a.priceUsd !== b.priceUsd) return a.priceUsd - b.priceUsd;
+      return a.name.localeCompare(b.name);
+    });
+
+  const categoryTabs = [
+    { id: 'rent' as const, label: t.rentalsTab, count: products.filter((p) => p.category === 'rent').length },
+    { id: 'credit' as const, label: t.creditsTab, count: products.filter((p) => p.category === 'credit').length },
+    { id: 'server' as const, label: t.serverTab, count: products.filter((p) => p.category === 'server').length },
+  ];
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedSearch.length > 0;
+
+  const matchesSearch = (p: Product) =>
+    p.name.toLowerCase().includes(normalizedSearch) ||
+    (p.nameEn || '').toLowerCase().includes(normalizedSearch) ||
+    (p.duration || '').toLowerCase().includes(normalizedSearch);
+
+  const groupedSearchResults = categoryTabs
+    .map((cat) => ({
+      ...cat,
+      items: sortProducts(products.filter((p) => p.category === cat.id && matchesSearch(p))),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const totalSearchMatches = groupedSearchResults.reduce((sum, g) => sum + g.items.length, 0);
+
+  const activeCategoryProducts = sortProducts(products.filter((p) => p.category === homeCategory));
+
+  const isAr = lang === 'ar';
+  const SubmitArrow = isAr ? ChevronLeft : ChevronRight;
+
   return (
-    <div className={`min-h-screen font-sans transition-colors duration-300 relative ${isDarkMode ? 'dark bg-[#060B18] text-slate-100' : 'bg-slate-50 text-slate-900'}`} dir={t.dir}>
-      {/* Dynamic Background */}
-      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
-        <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-gold/5 blur-[150px] rounded-full"></div>
-        <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-indigo-500/5 blur-[150px] rounded-full"></div>
-      </div>
+    <div
+      className="min-h-screen flex flex-col font-sans bg-[#F8FAFC] dark:bg-[#0F1115] text-slate-900 dark:text-slate-100 transition-colors duration-150"
+      dir={t.dir}
+    >
+      {/* Simple Sticky Header */}
+      <header className="sticky top-0 z-50 h-15 bg-white/90 dark:bg-[#171A21]/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10">
+        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-8 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('home');
+                setSearchQuery("");
+                setSidebarOpen(false);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="font-bold text-lg tracking-tight text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Walid Sala7
+            </button>
 
-      {/* Responsive Header / Mobile Nav Toggle */}
-      <header className="lg:hidden sticky top-0 z-[60] bg-white/90 dark:bg-[#060B18]/95 backdrop-blur-md border-b border-slate-100 dark:border-slate-800/80 px-4 py-3 flex items-center justify-between">
-        <div 
-          onClick={() => {
-            setActiveTab('home');
-            setSearchQuery("");
-          }}
-          className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-        >
-          <div className="w-8 h-8 bg-gold rounded-lg flex items-center justify-center shadow-md">
-            <span className="text-[#060B18] font-black text-xs">WS</span>
-          </div>
-          <span className="font-display font-black text-sm tracking-tight uppercase">Smart Phone</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <button 
-            onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
-            className="text-xs font-black bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg text-gold uppercase"
-          >
-            {lang === 'ar' ? 'EN' : 'AR'}
-          </button>
-          <button 
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-            className="p-2 text-slate-500 hover:text-gold dark:text-slate-400 dark:hover:text-gold"
-          >
-            <Menu size={20} />
-          </button>
-        </div>
-      </header>
-
-      <div className="flex min-h-screen">
-        {/* Sidebar Component */}
-        <aside 
-          className={`fixed lg:sticky top-0 z-50 h-screen w-72 bg-white dark:bg-[#0D1425] border-r border-slate-100 dark:border-slate-800/60 flex flex-col justify-between transition-transform duration-300 lg:translate-x-0 ${
-            sidebarOpen 
-              ? 'translate-x-0' 
-              : t.dir === 'rtl' 
-                ? 'translate-x-full lg:translate-x-0' 
-                : '-translate-x-full lg:translate-x-0'
-          } ${t.dir === 'rtl' ? 'right-0 border-l border-r-0' : 'left-0'}`}
-        >
-          <div>
-            <div className="p-6 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/50">
-              <div 
-                onClick={() => {
-                  setActiveTab('home');
-                  setSearchQuery("");
-                  setSidebarOpen(false);
-                }}
-                className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition-opacity"
-              >
-                <div className="w-10 h-10 bg-gold rounded-xl flex items-center justify-center shadow-lg shadow-gold/20">
-                  <span className="text-[#060B18] font-black text-base">WS</span>
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-display font-black text-base tracking-tight uppercase leading-none">Smart Phone</span>
-                  <span className="text-[10px] font-bold text-slate-400 mt-1 uppercase">Walid Salah</span>
-                </div>
-              </div>
-              <button lg-hidden="true" onClick={() => setSidebarOpen(false)} className="lg:hidden p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded">
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Currency, Lang and Theme switcher above Home */}
-            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800/50 flex items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-900/30">
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 text-xs">
-                <button onClick={() => setCurrency('USD')} className={`px-2.5 py-1 rounded-lg font-black tracking-wider transition-all uppercase ${currency === 'USD' ? 'bg-white dark:bg-[#060B18] text-gold shadow-sm' : 'text-slate-500'}`}>USD</button>
-                <button onClick={() => setCurrency('EGP')} className={`px-2.5 py-1 rounded-lg font-black tracking-wider transition-all uppercase ${currency === 'EGP' ? 'bg-white dark:bg-[#060B18] text-gold shadow-sm' : 'text-slate-500'}`}>EGP</button>
-              </div>
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0 text-xs">
-                <button onClick={() => setLang('ar')} className={`px-2 py-1 rounded-lg font-black transition-all ${lang === 'ar' ? 'bg-white dark:bg-[#060B18] text-gold shadow-sm' : 'text-slate-500'}`}>AR</button>
-                <button onClick={() => setLang('en')} className={`px-2 py-1 rounded-lg font-black transition-all ${lang === 'en' ? 'bg-white dark:bg-[#060B18] text-gold shadow-sm' : 'text-slate-500'}`}>EN</button>
-              </div>
-              <button 
-                onClick={() => setIsDarkMode(!isDarkMode)} 
-                className="w-9 h-9 flex items-center justify-center bg-slate-100 dark:bg-slate-800 rounded-xl text-slate-500 hover:text-gold"
-              >
-                {isDarkMode ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
-            </div>
-
-            <nav className="p-4 space-y-2 mt-4">
-              {sidebarItems.map(item => {
-                const active = activeTab === item.id;
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+              {navItems.map((item) => {
+                const isActive = activeTab === item.id;
                 return (
                   <button
                     key={item.id}
+                    type="button"
                     onClick={() => {
-                      setActiveTab(item.id as any);
-                      setSidebarOpen(false);
+                      setActiveTab(item.id);
                       setSearchQuery("");
                     }}
-                    className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-2xl font-bold text-sm transition-all ${
-                      active 
-                        ? 'bg-gold text-[#060B18] shadow-md shadow-gold/10' 
-                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                    className={`relative py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isActive
+                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {item.icon}
-                    <span>{item.label}</span>
+                    {item.label}
                   </button>
                 );
               })}
             </nav>
           </div>
 
-          {isAdminLoggedIn && (
-            <div className="p-6 border-t border-slate-100 dark:border-slate-800/50">
-              <button 
-                onClick={handleAdminLogout} 
-                className="w-full flex items-center justify-center gap-2 py-3 bg-rose-500/10 hover:bg-rose-500 text-rose-500 hover:text-white rounded-2xl font-bold text-xs uppercase transition-all"
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Quick Controls (Desktop) */}
+            <div className="hidden md:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrency(currency === 'USD' ? 'EGP' : 'USD')}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
               >
-                <LogOut size={14} />
-                <span>{t.adminLogoutButton}</span>
+                {currency}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+              >
+                {lang === 'ar' ? 'EN' : 'عربي'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDarkMode(!isDarkMode)}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              >
+                {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
               </button>
             </div>
-          )}
-        </aside>
 
-        {/* Main Content Area */}
-        <main className="flex-grow p-4 lg:p-8 pt-6 lg:pt-12 min-w-0 z-10 relative overflow-y-auto">
-          {/* Header Search Box on Top */}
-          <div className="max-w-6xl mx-auto mb-8">
-            <div className="relative group">
-              <Search className={`absolute ${t.dir === 'rtl' ? 'right-5' : 'left-5'} top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-gold transition-colors`} size={20} />
-              <input 
-                type="text" 
-                placeholder={activeTab === 'orders' ? t.searchOrdersPlaceholder : t.searchPlaceholder}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className={`w-full py-4 ${t.dir === 'rtl' ? 'pr-12 pl-5' : 'pl-12 pr-5'} rounded-2xl border border-slate-200 dark:border-slate-800/80 focus:border-gold outline-none bg-white dark:bg-[#0D1425] shadow-sm font-bold text-sm`}
-              />
-            </div>
+            <a
+              href={WHATSAPP_LINK}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <WhatsAppIcon className="w-3.5 h-3.5" />
+              <span>{isAr ? 'واتساب' : 'WhatsApp'}</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(!sidebarOpen)}
+              className="md:hidden p-2 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              aria-label={isAr ? 'فتح القائمة' : 'Toggle menu'}
+            >
+              {sidebarOpen ? <X size={20} /> : <Menu size={20} />}
+            </button>
           </div>
+        </div>
+      </header>
 
-          <div className="max-w-6xl mx-auto">
-            {/* TAB: HOME */}
-            {activeTab === 'home' && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8">
-                {/* Categories Tabs inside Home Tab */}
-                <div className="flex justify-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto no-scrollbar">
-                  {[
-                    { id: 'rent', label: t.rentalsTab, icon: <Laptop size={16} /> },
-                    { id: 'credit', label: t.creditsTab, icon: <Zap size={16} /> },
-                    { id: 'server', label: t.serverTab, icon: <Monitor size={16} /> }
-                  ].map(cat => (
-                    <button
-                      key={cat.id}
-                      onClick={() => setHomeCategory(cat.id as any)}
-                      className={`px-6 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center gap-2 border transition-all shrink-0 ${
-                        homeCategory === cat.id 
-                          ? 'bg-[#027a78] text-white border-[#027a78] shadow-md' 
-                          : 'bg-white dark:bg-[#0D1425] text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-[#027a78]'
-                      }`}
-                    >
-                      {cat.icon}
-                      <span>{cat.label}</span>
-                    </button>
-                  ))}
+      {/* Mobile Navigation Drawer */}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-50 md:hidden">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSidebarOpen(false)}
+              className="absolute inset-0 bg-black/50 backdrop-blur-xs"
+            />
+            <motion.nav
+              initial={{ x: isAr ? '100%' : '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: isAr ? '100%' : '-100%' }}
+              transition={{ duration: 0.2 }}
+              className={`absolute top-0 bottom-0 w-72 bg-white dark:bg-[#171A21] ${
+                isAr ? 'right-0 border-l' : 'left-0 border-r'
+              } border-slate-200 dark:border-white/10 p-5 flex flex-col justify-between`}
+            >
+              <div className="space-y-5">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
+                  <span className="font-bold text-lg text-slate-900 dark:text-white">
+                    Walid Sala7
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(false)}
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
                 </div>
 
-                {/* Section Card Container in GSM Cheap style */}
-                <div className="bg-white dark:bg-[#0D1425] rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-5">
-                  <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800/80 pb-3">
-                    <div className="w-1.5 h-5 bg-[#027a78] rounded-full"></div>
-                    <h2 className="font-black text-slate-800 dark:text-slate-100 text-sm uppercase tracking-wider">
-                      {lang === 'ar' ? 'الأدوات المضافة مؤخراً' : 'RECENT ADDED'}
-                    </h2>
-                  </div>
-
-                  {/* Products Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {products
-                      .filter(p => p.category === homeCategory)
-                      .filter(p => {
-                        const query = searchQuery.toLowerCase();
-                        const nameAr = p.name.toLowerCase();
-                        const nameEn = (p.nameEn || "").toLowerCase();
-                        return nameAr.includes(query) || nameEn.includes(query);
-                      })
-                      .sort((a, b) => {
-                        const orderA = a.sortOrder !== undefined ? a.sortOrder : 9999;
-                        const orderB = b.sortOrder !== undefined ? b.sortOrder : 9999;
-                        if (orderA !== orderB) {
-                          return orderA - orderB;
-                        }
-                        return a.name.localeCompare(b.name);
-                      })
-                      .map(product => {
-                        const available = product.isAvailable !== false;
-                        return (
-                          <div 
-                            key={product.id}
-                            onClick={() => {
-                              if (!available) {
-                                alert(lang === 'ar' ? 'هذه الأداة غير متوفرة حالياً، يرجى التواصل مع الدعم الفني لتفعيلها.' : 'This tool is currently unavailable. Please contact support to activate it.');
-                                return;
-                              }
-                              setSelectedProduct(product); 
-                              setOrderSuccess(false); 
-                              setQuantity(product.minQty || 1); 
-                              setSelectedSize(""); 
-                              setDownloadLink(product.downloadLink || ""); 
-                              setSn("");
-                              setUsername("");
-                              setEmail("");
-                            }}
-                            className={`p-3 rounded-lg border bg-slate-50/50 dark:bg-slate-900/40 flex items-center gap-3.5 group relative cursor-pointer hover:border-[#027a78] hover:shadow-md transition-all ${
-                              available ? 'border-slate-200 dark:border-slate-800' : 'border-rose-500/20 opacity-75'
-                            }`}
-                          >
-                            <div className="w-14 h-14 bg-[#027a78]/10 dark:bg-[#027a78]/20 rounded-lg overflow-hidden shrink-0 border border-[#027a78]/20 flex items-center justify-center p-1">
-                              <img 
-                                src={getSafeProductImage(product)} 
-                                alt={product.name} 
-                                className="h-full w-full object-contain rounded group-hover:scale-105 transition-transform" 
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  e.currentTarget.onerror = null;
-                                  e.currentTarget.src = TOOL_PERMANENT_IMAGES[product.id] || './ws-icon.svg';
-                                }}
-                              />
-                            </div>
-                            <div className="flex-grow min-w-0 space-y-1.5">
-                              <h3 className="font-bold text-slate-800 dark:text-slate-100 text-xs leading-snug uppercase truncate group-hover:text-[#027a78] dark:group-hover:text-teal-400 transition-colors">
-                                {lang === 'en' && product.nameEn ? product.nameEn : product.name}
-                              </h3>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                <span className="bg-cyan-100 dark:bg-cyan-950/60 text-[#027a78] dark:text-cyan-300 font-extrabold px-2 py-0.5 rounded uppercase">
-                                  {formatPrice(product.priceUsd, false, product.category === 'credit')}
-                                </span>
-                                {product.duration ? (
-                                  <span className="bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-extrabold px-2 py-0.5 rounded uppercase">
-                                    {product.duration}
-                                  </span>
-                                ) : (
-                                  <span className="bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-extrabold px-2 py-0.5 rounded uppercase">
-                                    {available ? 'INSTANT' : 'UNAVAILABLE'}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
+                <div className="space-y-1">
+                  {navItems.map((item) => {
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setSearchQuery("");
+                          setSidebarOpen(false);
+                        }}
+                        className={`w-full text-start px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-emerald-600 text-white font-semibold'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* Subtitle placed under the store grid section */}
-                <div className="text-center pt-4">
-                  <p className="text-[#027a78] dark:text-teal-400 font-bold text-xs tracking-wide leading-relaxed">{t.subtitle}</p>
-                </div>
-              </motion.div>
-            )}
-
-            {/* TAB: ORDERS HISTORY */}
-            {activeTab === 'orders' && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6 max-w-4xl mx-auto">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-                  <div className="flex items-center gap-3">
-                    <ClipboardList className="text-gold" />
-                    <h2 className="text-2xl font-black font-display uppercase">{t.ordersTab}</h2>
+                <div className="pt-4 border-t border-slate-200 dark:border-white/10 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {isAr ? 'العملة' : 'Currency'}
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCurrency('USD')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                          currency === 'USD'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        USD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCurrency('EGP')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                          currency === 'EGP'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        EGP
+                      </button>
+                    </div>
                   </div>
-                  <div className="relative w-full sm:w-72">
-                    <Hash className={`absolute ${t.dir === 'rtl' ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 text-slate-400`} size={16} />
-                    <input 
-                      type="text" 
-                      placeholder={t.searchOrdersPlaceholder}
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {isAr ? 'اللغة' : 'Language'}
+                    </span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setLang('ar')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                          lang === 'ar'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        AR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLang('en')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                          lang === 'en'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        EN
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsDarkMode(!isDarkMode)}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <span>{isDarkMode ? (isAr ? 'الوضع النهاري' : 'Light Mode') : (isAr ? 'الوضع الليلي' : 'Dark Mode')}</span>
+                    {isDarkMode ? <Sun size={15} /> : <Moon size={15} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+                <a
+                  href={WHATSAPP_LINK}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <WhatsAppIcon className="w-4 h-4" />
+                  <span>{isAr ? 'تواصل عبر واتساب' : 'WhatsApp'}</span>
+                </a>
+                {isAdminLoggedIn && (
+                  <button
+                    type="button"
+                    onClick={handleAdminLogout}
+                    className="w-full py-2 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <LogOut size={14} />
+                    <span>{t.adminLogoutButton}</span>
+                  </button>
+                )}
+              </div>
+            </motion.nav>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Main Content */}
+      <main className="flex-grow max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* TAB: HOME / STOREFRONT */}
+        {activeTab === 'home' && (
+          <section className="space-y-6">
+            {/* Organized 3-Tab Category Bar + Search & Sort */}
+            <div className="space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-white/10">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-white/[0.06] w-full md:w-auto">
+                  {categoryTabs.map((cat) => {
+                    const active = !isSearching && homeCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => {
+                          setHomeCategory(cat.id);
+                          setSearchQuery("");
+                        }}
+                        className={`px-3 sm:px-4 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer flex items-center justify-center gap-1.5 ${
+                          active
+                            ? 'bg-white dark:bg-[#171A21] text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <span className="truncate">{cat.label}</span>
+                        <span
+                          className={`text-[11px] tabular-nums font-medium ${
+                            active
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {cat.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 w-full md:w-auto md:min-w-[300px]">
+                  <div className="relative flex-grow">
+                    <Search
+                      size={15}
+                      className={`absolute ${isAr ? 'right-3' : 'left-3'} top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none`}
+                    />
+                    <input
+                      type="text"
+                      placeholder={t.searchPlaceholder}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className={`w-full py-2.5 ${t.dir === 'rtl' ? 'pr-9 pl-4' : 'pl-9 pr-4'} rounded-xl border border-slate-200 dark:border-slate-800 focus:border-gold outline-none bg-white dark:bg-[#0D1425] shadow-sm font-bold text-xs`}
+                      className={`w-full py-2 ${isAr ? 'pr-9 pl-8' : 'pl-9 pr-8'} rounded-lg bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 focus:border-emerald-500 outline-none text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 transition-colors`}
                     />
-                  </div>
-                </div>
-                {orders.length === 0 ? (
-                  <div className="text-center py-16 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-slate-800">
-                    <Smartphone className="mx-auto text-slate-400 mb-4" size={40} />
-                    <h3 className="text-lg font-bold text-slate-700 dark:text-white mb-1">{lang === 'ar' ? 'لا توجد طلبات بعد' : 'No orders yet'}</h3>
-                    <p className="text-slate-400 text-sm font-medium">{lang === 'ar' ? 'ابدأ في طلب الخدمات وستظهر هنا' : 'Place orders and they will appear here'}</p>
-                  </div>
-                ) : (
-                  (() => {
-                    const cleanQuery = searchQuery.trim().replace(/^(id:?|#)\s*/i, '').trim();
-                    if (!cleanQuery) {
-                      return (
-                        <div className="text-center py-16 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-slate-800">
-                          <Hash className="mx-auto text-gold mb-4 animate-pulse" size={40} />
-                          <h3 className="text-lg font-bold text-slate-700 dark:text-white mb-1">{lang === 'ar' ? 'البحث برقم الطلب كاملاً' : 'Search by Full Order ID'}</h3>
-                          <p className="text-slate-400 text-sm font-medium max-w-[340px] mx-auto">{lang === 'ar' ? 'يرجى كتابة رقم الطلب كاملاً ليظهر طلبك وتتمكن من متابعته' : 'Please type your complete order ID to track your order'}</p>
-                        </div>
-                      );
-                    }
-                    const filtered = orders.filter(o => o.id.toString() === cleanQuery);
-                    if (filtered.length === 0) {
-                      return (
-                        <div className="text-center py-16 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-slate-800">
-                          <Search className="mx-auto text-rose-500 mb-4" size={40} />
-                          <h3 className="text-lg font-bold text-slate-700 dark:text-white mb-1">{lang === 'ar' ? 'لم يتم العثور على هذا الطلب' : 'No Order Found'}</h3>
-                          <p className="text-slate-400 text-sm font-medium">{lang === 'ar' ? 'يرجى التأكد من كتابة رقم الطلب بالكامل وبشكل صحيح' : 'Please verify you typed the complete order ID correctly'}</p>
-                        </div>
-                      );
-                    }
-                    return filtered.map(order => (
-                      <div key={order.id} className="bg-white dark:bg-[#0D1425] p-5 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-center gap-4">
-                        <div className="w-16 h-12 bg-slate-50 dark:bg-slate-800 rounded-xl overflow-hidden shrink-0 border border-slate-100 dark:border-slate-700 flex items-center justify-center p-0.5">
-                          <img 
-                            src={order.productImage && !order.productImage.includes('i.ibb.co') ? order.productImage : './ws-icon.svg'} 
-                            alt={order.productName} 
-                            className="w-full h-full object-contain rounded-lg"
-                            onError={(e) => {
-                              e.currentTarget.onerror = null;
-                              e.currentTarget.src = './ws-icon.svg';
-                            }}
-                          />
-                        </div>
-                        <div className="flex-grow text-center sm:text-left space-y-1">
-                          <div className="flex flex-wrap justify-center sm:justify-start items-center gap-2">
-                            <h4 className="font-bold text-slate-900 dark:text-white text-base">{order.productName}</h4>
-                            <span className={`text-[9px] font-black px-2.5 py-0.5 rounded-full uppercase border ${
-                              order.status === 'accepted' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' :
-                              order.status === 'rejected' ? 'bg-rose-500/10 text-rose-500 border-rose-500/20' :
-                              'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse'
-                            }`}>
-                              {order.status === 'accepted' ? t.statusAccepted : order.status === 'rejected' ? t.statusRejected : t.statusPending}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-slate-400 font-bold">{new Date(order.timestamp).toLocaleString()}</p>
-                          {(order.details.username || order.details.email || order.details.sn) && (
-                            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              {order.details.username && <span className="bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 rounded font-mono font-bold">👤 {order.details.username}</span>}
-                              {order.details.email && <span className="bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 rounded font-mono font-bold">📧 {order.details.email}</span>}
-                              {order.details.sn && <span className="bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 rounded font-mono font-bold">🆔 {order.details.sn}</span>}
-                            </div>
-                          )}
-                        </div>
-                        <div className="shrink-0 flex items-center gap-2 flex-wrap justify-center sm:justify-end">
-                          <span className="text-sm font-black text-gold bg-gold/5 border border-gold/10 px-3 py-1 rounded-lg">{order.totalPrice}</span>
-                          <button 
-                            onClick={() => handleCopy(order.id.toString(), order.id.toString())}
-                            className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 hover:text-gold rounded-lg font-mono text-xs font-black"
-                          >
-                            {copyStatus === order.id.toString() ? t.copied : `ID: ${order.id}`}
-                          </button>
-                          {order.status === 'accepted' && (
-                            <a
-                              href={`https://wa.me/201002240615?text=${encodeURIComponent(
-                                `مرحباً أستاذ وليد، تم قبول طلبي بنجاح على الموقع ✅\n🔢 رقم الطلب: #${order.id}\n📦 الخدمة: ${order.productName}\n${order.details.username ? `👤 اسم المستخدم: ${order.details.username}\n` : ''}${order.details.email ? `📧 البريد: ${order.details.email}\n` : ''}أرجو إرسال بيانات التفعيل / التسليم.`
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
-                            >
-                              <WhatsAppIcon className="w-3.5 h-3.5" />
-                              <span>{lang === 'ar' ? 'تواصل للاستلام' : 'Claim on WhatsApp'}</span>
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    ));
-                  })()
-                )}
-              </motion.div>
-            )}
-
-            {/* TAB: TECHNICAL SUPPORT */}
-            {activeTab === 'support' && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8 max-w-4xl mx-auto">
-                <div className="flex items-center gap-3 mb-2">
-                  <Headphones className="text-gold" />
-                  <h2 className="text-2xl font-black font-display uppercase">{t.supportTab}</h2>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Whatsapp */}
-                  <a href={WHATSAPP_LINK} target="_blank" rel="noreferrer" className="flex items-center gap-4 p-5 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-gold/10 hover:border-gold transition-all group shadow-sm">
-                    <div className="p-4 bg-[#25D366]/10 rounded-2xl text-[#25D366] group-hover:scale-105 transition-transform shrink-0">
-                      <WhatsAppIcon className="w-8 h-8" />
-                    </div>
-                    <div>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">WhatsApp Tech Support</p>
-                      <p className="text-slate-900 dark:text-white font-black text-base">{VODAFONE_NUMBER}</p>
-                    </div>
-                  </a>
-
-                  {/* Facebook */}
-                  <a href="https://www.facebook.com/walid.salah.359716/about" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-5 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-gold/10 hover:border-gold transition-all group shadow-sm">
-                    <div className="p-4 bg-blue-600/10 rounded-2xl text-blue-600 group-hover:scale-105 transition-transform shrink-0">
-                      <Facebook size={32} />
-                    </div>
-                    <div>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Facebook Developer Profile</p>
-                      <p className="text-slate-900 dark:text-white font-black text-base">Walid Salah</p>
-                    </div>
-                  </a>
-
-                  {/* Instagram */}
-                  <a href="https://www.instagram.com/waleed_salah_00/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-5 bg-white dark:bg-[#0D1425] rounded-3xl border border-slate-100 dark:border-gold/10 hover:border-gold transition-all group shadow-sm col-span-1 md:col-span-2">
-                    <div className="p-4 bg-rose-500/10 rounded-2xl text-rose-500 group-hover:scale-105 transition-transform shrink-0">
-                      <Instagram size={32} />
-                    </div>
-                    <div>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Instagram Business Updates</p>
-                      <p className="text-slate-900 dark:text-white font-black text-base">@waleed_salah_00</p>
-                    </div>
-                  </a>
-                </div>
-
-                {/* Available Payment Systems info panel */}
-                <div className="bg-white dark:bg-[#0D1425] p-6 rounded-3xl border border-slate-100 dark:border-gold/15 mt-8 text-center space-y-4">
-                  <Wallet size={28} className="text-gold mx-auto" />
-                  <h3 className="font-bold text-lg font-display uppercase">{t.paymentTitle}</h3>
-                  <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">{t.helpText}</p>
-                </div>
-              </motion.div>
-            )}
-
-            {/* TAB: ADMIN PANEL */}
-            {activeTab === 'admin' && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8">
-                {/* LOGIN CARD */}
-                {!isAdminLoggedIn ? (
-                  <div className="max-w-md mx-auto bg-white dark:bg-[#0D1425] p-8 rounded-3xl border border-slate-100 dark:border-gold/15 shadow-xl text-center space-y-6">
-                    <div className="w-16 h-16 bg-gold/10 rounded-2xl flex items-center justify-center mx-auto text-gold border border-gold/25">
-                      <Lock size={28} />
-                    </div>
-                    <div>
-                      <h2 className="text-xl font-black font-display uppercase">{t.adminLoginTitle}</h2>
-                    </div>
-                    <form onSubmit={handleAdminLogin} className="space-y-4">
-                      <div className="relative">
-                        <input 
-                          type={showAdminPassword ? "text" : "password"}
-                          value={adminPassword}
-                          onChange={(e) => setAdminPassword(e.target.value)}
-                          placeholder={t.adminPasswordPlaceholder}
-                          className={`w-full px-5 py-4 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 text-center font-bold outline-none text-slate-900 dark:text-white ${t.dir === 'rtl' ? 'pl-11' : 'pr-11'}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowAdminPassword(!showAdminPassword)}
-                          className={`absolute ${t.dir === 'rtl' ? 'left-4' : 'right-4'} top-1/2 -translate-y-1/2 text-slate-400 hover:text-gold transition-colors`}
-                          title={showAdminPassword ? "Hide" : "Show"}
-                        >
-                          {showAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                        </button>
-                      </div>
-                      <button type="submit" className="w-full py-4 bg-gold hover:bg-[#D4B06A] text-[#060B18] rounded-xl font-black text-sm uppercase transition-all shadow-md active:scale-95">
-                        {t.adminLoginButton}
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className={`absolute ${isAr ? 'left-2.5' : 'right-2.5'} top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer`}
+                        aria-label={isAr ? 'مسح البحث' : 'Clear search'}
+                      >
+                        <X size={14} />
                       </button>
-                    </form>
+                    )}
                   </div>
-                ) : (
-                  /* SECURE LOGGED IN VIEW */
-                  <div className="space-y-8">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-                      <div className="flex items-center gap-3">
-                        <Unlock className="text-gold" />
-                        <div>
-                          <h2 className="text-2xl font-black font-display uppercase">{t.adminPanelTitle}</h2>
-                          <p className="text-[10px] text-emerald-500 font-bold uppercase">Session Authenticated</p>
-                        </div>
+
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as any)}
+                    className="py-2 px-2.5 rounded-lg bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 focus:border-emerald-500 outline-none text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                    aria-label={isAr ? 'ترتيب المنتجات' : 'Sort packages'}
+                  >
+                    <option value="featured">{isAr ? 'الترتيب المميز' : 'Featured'}</option>
+                    <option value="price_asc">{isAr ? 'الأقل سعراً' : 'Low → High'}</option>
+                    <option value="price_desc">{isAr ? 'الأعلى سعراً' : 'High → Low'}</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Active Section Header */}
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  {isSearching
+                    ? isAr ? 'نتائج البحث' : 'Search Results'
+                    : homeCategory === 'rent'
+                      ? t.rentalsTab
+                      : homeCategory === 'credit'
+                        ? t.creditsTab
+                        : t.serverTab}
+                </h1>
+                <span className="text-xs font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                  {isSearching ? totalSearchMatches : activeCategoryProducts.length} {isAr ? 'باقة' : 'items'}
+                </span>
+              </div>
+            </div>
+
+            {/* Organized Grid */}
+            {isSearching ? (
+              groupedSearchResults.length === 0 ? (
+                <div className="py-16 text-center rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#171A21] space-y-2.5">
+                  <Search size={26} className="mx-auto text-slate-400" />
+                  <h3 className="font-semibold text-base text-slate-900 dark:text-white">
+                    {isAr ? 'لا توجد نتائج مطابقة' : 'No matching packages'}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="mt-1 inline-flex px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
+                  >
+                    {isAr ? 'مسح البحث' : 'Clear search'}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-8">
+                  {groupedSearchResults.map((group) => (
+                    <div key={group.id} className="space-y-3">
+                      <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-white/[0.08] pb-2">
+                        <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                          {group.label}
+                        </h2>
+                        <span className="text-xs text-slate-400 tabular-nums">
+                          {group.items.length}
+                        </span>
                       </div>
-                      <div className="flex gap-2 shrink-0">
-                        <button 
-                          onClick={() => setAdminTab('tools')}
-                          className={`px-5 py-2 rounded-xl font-bold text-xs uppercase tracking-wide border transition-all ${
-                            adminTab === 'tools' ? 'bg-gold text-[#060B18] border-gold shadow-sm' : 'bg-white dark:bg-[#0D1425] text-slate-400 border-slate-100 dark:border-slate-800'
-                          }`}
-                        >
-                          {t.adminManageProducts}
-                        </button>
-                        <button 
-                          onClick={() => setAdminTab('orders')}
-                          className={`px-5 py-2 rounded-xl font-bold text-xs uppercase tracking-wide border transition-all ${
-                            adminTab === 'orders' ? 'bg-gold text-[#060B18] border-gold shadow-sm' : 'bg-white dark:bg-[#0D1425] text-slate-400 border-slate-100 dark:border-slate-800'
-                          }`}
-                        >
-                          {t.adminManageOrders} ({orders.length})
-                        </button>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+                        {group.items.map((product) => (
+                          <ProductCard
+                            key={product.id}
+                            product={product}
+                            lang={lang}
+                            priceText={formatPrice(product.priceUsd, false, product.category === 'credit')}
+                            imageSrc={getSafeProductImage(product)}
+                            fallbackSrc={TOOL_PERMANENT_IMAGES[product.id] || './ws-icon.svg'}
+                            onSelect={handleOpenProduct}
+                          />
+                        ))}
                       </div>
                     </div>
-
-                    {/* ADMIN VIEW: TOOLS MANAGER */}
-                    {adminTab === 'tools' && (
-                      <div className="space-y-6">
-                        <div className="flex justify-between items-center gap-4">
-                          <span className="text-xs font-black text-slate-400 uppercase tracking-widest">{products.length} Products Installed</span>
-                          <button 
-                            onClick={openAddProduct}
-                            className="px-5 py-3 bg-gold hover:bg-[#D4B06A] text-[#060B18] rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-sm transition-all active:scale-95"
-                          >
-                            <Plus size={16} />
-                            <span>{t.adminAddProduct}</span>
-                          </button>
-                        </div>
-
-                        <div className="bg-white dark:bg-[#0D1425] rounded-2xl border border-slate-100 dark:border-slate-800/80 overflow-hidden">
-                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {products
-                              .filter(p => {
-                                const q = searchQuery.toLowerCase();
-                                return p.name.toLowerCase().includes(q) || (p.nameEn || "").toLowerCase().includes(q);
-                              })
-                              .sort((a, b) => b.id - a.id) // Newest first in admin list
-                              .map(product => (
-                                <div key={product.id} className="p-4 flex items-center justify-between gap-4 flex-wrap sm:flex-nowrap">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="w-12 h-10 bg-slate-50 dark:bg-slate-800 rounded-lg overflow-hidden shrink-0 border border-slate-100 dark:border-slate-700 flex items-center justify-center p-0.5">
-                                      <img 
-                                        src={getSafeProductImage(product)} 
-                                        alt="" 
-                                        className="w-full h-full object-contain rounded-md" 
-                                        referrerPolicy="no-referrer" 
-                                        onError={(e) => {
-                                          e.currentTarget.onerror = null;
-                                          e.currentTarget.src = TOOL_PERMANENT_IMAGES[product.id] || './ws-icon.svg';
-                                        }}
-                                      />
-                                    </div>
-                                    <div className="min-w-0">
-                                      <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100 truncate">{product.name}</h4>
-                                      <div className="flex items-center gap-2 mt-0.5 text-[10px] text-slate-400 uppercase font-black tracking-wider">
-                                        <span className="text-gold">{product.priceUsd}$</span>
-                                        <span>•</span>
-                                        <span>{product.category}</span>
-                                        {product.duration && (
-                                          <>
-                                            <span>•</span>
-                                            <span>{product.duration}</span>
-                                          </>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-4 shrink-0">
-                                    {/* Availability Status Quick Switcher */}
-                                    <button 
-                                      onClick={() => toggleProductAvailability(product.id, product.isAvailable)}
-                                      className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border transition-all ${
-                                        product.isAvailable !== false
-                                          ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/25'
-                                          : 'bg-rose-500/15 text-rose-500 border-rose-500/25'
-                                      }`}
-                                    >
-                                      {product.isAvailable !== false ? (lang === 'ar' ? 'متاحة' : 'Available') : (lang === 'ar' ? 'غير متاحة' : 'Unavailable')}
-                                    </button>
-
-                                    <div className="flex gap-1">
-                                      <button 
-                                        onClick={() => openEditProduct(product)} 
-                                        className="p-2 text-slate-400 hover:text-gold rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-all"
-                                        title={t.adminEditProduct}
-                                      >
-                                        <Edit3 size={15} />
-                                      </button>
-                                      <button 
-                                        onClick={() => handleDeleteProduct(product.id)} 
-                                        className="p-2 text-slate-400 hover:text-rose-500 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-all"
-                                        title={t.adminDeleteProduct}
-                                      >
-                                        <Trash2 size={15} />
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* ADMIN VIEW: ORDERS MANAGER */}
-                    {adminTab === 'orders' && (
-                      <div className="space-y-6">
-                        {orders.length === 0 ? (
-                          <div className="text-center py-12 bg-white dark:bg-[#0D1425] rounded-2xl border">
-                            <p className="text-slate-400 font-bold text-sm">No user orders found in this browser context.</p>
-                          </div>
-                        ) : (
-                          <div className="bg-white dark:bg-[#0D1425] rounded-2xl border border-slate-100 dark:border-slate-800/80 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
-                            {orders.map(order => (
-                              <div key={order.id} className="p-5 space-y-4">
-                                <div className="flex justify-between items-start gap-4 flex-wrap">
-                                  <div className="flex gap-3 items-center">
-                                    <div className="w-12 h-10 bg-slate-50 dark:bg-slate-800 rounded-lg overflow-hidden shrink-0 border border-slate-100 dark:border-slate-700 flex items-center justify-center p-0.5">
-                                      <img 
-                                        src={order.productImage && !order.productImage.includes('i.ibb.co') ? order.productImage : './ws-icon.svg'} 
-                                        alt="" 
-                                        className="w-full h-full object-contain rounded-md" 
-                                        onError={(e) => {
-                                          e.currentTarget.onerror = null;
-                                          e.currentTarget.src = './ws-icon.svg';
-                                        }}
-                                      />
-                                    </div>
-                                    <div>
-                                      <h4 className="font-bold text-sm">{order.productName}</h4>
-                                      <p className="text-[10px] text-slate-400 font-bold uppercase">{order.paymentType} • ID: {order.id}</p>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase border ${
-                                      order.status === 'accepted' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' :
-                                      order.status === 'rejected' ? 'bg-rose-500/10 text-rose-500 border-rose-500/20' :
-                                      'bg-blue-500/10 text-blue-500 border-blue-500/20 animate-pulse'
-                                    }`}>
-                                      {order.status === 'accepted' ? t.statusAccepted : order.status === 'rejected' ? t.statusRejected : t.statusPending}
-                                    </span>
-                                    <span className="text-xs font-black text-gold bg-gold/5 border border-gold/10 px-2.5 py-1 rounded">{order.totalPrice}</span>
-                                  </div>
-                                </div>
-
-                                {/* Order Client Filled Fields Details */}
-                                <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl space-y-2 text-xs font-medium text-slate-500 dark:text-slate-300">
-                                  {order.details.sn && <p>• <span className="font-bold">SN:</span> {order.details.sn}</p>}
-                                  {order.details.username && <p>• <span className="font-bold">Username:</span> {order.details.username}</p>}
-                                  {order.details.email && <p>• <span className="font-bold">Email:</span> {order.details.email}</p>}
-                                  {order.details.whatsappNumber && <p>• <span className="font-bold">WhatsApp:</span> {order.details.whatsappNumber}</p>}
-                                  {order.details.size && <p>• <span className="font-bold">Size:</span> {order.details.size}</p>}
-                                  {order.details.remoteTool && (
-                                    <p>• <span className="font-bold">Remote:</span> {order.details.remoteTool.toUpperCase()} (ID: {order.details.ultraId || order.details.anyDeskId})</p>
-                                  )}
-                                </div>
-
-                                <div className="flex gap-2">
-                                  <button 
-                                    onClick={() => handleToggleOrder(order.id, 'accepted')}
-                                    className="flex-1 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs uppercase rounded-xl transition-all shadow-sm active:scale-95"
-                                  >
-                                    Accept Order ✅
-                                  </button>
-                                  <button 
-                                    onClick={() => handleToggleOrder(order.id, 'rejected')}
-                                    className="flex-1 py-2 bg-rose-500 hover:bg-rose-600 text-white font-black text-xs uppercase rounded-xl transition-all shadow-sm active:scale-95"
-                                  >
-                                    Reject Order ❌
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </motion.div>
+                  ))}
+                </div>
+              )
+            ) : activeCategoryProducts.length === 0 ? (
+              <div className="py-16 text-center rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#171A21] space-y-2.5">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {isAr ? 'لا توجد باقات في هذا القسم حالياً' : 'No packages in this category yet'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+                {activeCategoryProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    lang={lang}
+                    priceText={formatPrice(product.priceUsd, false, product.category === 'credit')}
+                    imageSrc={getSafeProductImage(product)}
+                    fallbackSrc={TOOL_PERMANENT_IMAGES[product.id] || './ws-icon.svg'}
+                    onSelect={handleOpenProduct}
+                  />
+                ))}
+              </div>
             )}
-            {/* Teal Footer Features Banner */}
-            <div className="max-w-6xl mx-auto mt-12 mb-6 bg-[#027a78] text-white rounded-xl p-4 shadow-md grid grid-cols-2 md:grid-cols-4 gap-4 text-xs font-bold">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#015856] flex items-center justify-center text-amber-300 shrink-0 text-sm">
-                  ⚡
-                </div>
-                <div>
-                  <p className="font-extrabold text-white leading-tight">{lang === 'ar' ? 'تسليم سريع' : 'Quick Delivery'}</p>
-                  <p className="text-[10px] text-teal-100 font-normal">{lang === 'ar' ? 'النتائج خلال دقائق' : 'Results within minutes'}</p>
-                </div>
+          </section>
+        )}
+
+        {/* TAB: ORDERS HISTORY */}
+        {activeTab === 'orders' && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8 max-w-4xl mx-auto">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-5">
+              <div className="space-y-1">
+                <p className="text-xs font-medium uppercase tracking-[0.14em] text-emerald-600 dark:text-emerald-400">
+                  {isAr ? 'تتبع الطلبات' : 'Order Tracking'}
+                </p>
+                <h1 className=" font-semibold text-3xl text-neutral-950 dark:text-neutral-50 tracking-tight">
+                  {t.ordersTab}
+                </h1>
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#015856] flex items-center justify-center text-amber-300 shrink-0 text-sm">
-                  🛡️
-                </div>
-                <div>
-                  <p className="font-extrabold text-white leading-tight">{lang === 'ar' ? 'آمن 100%' : '100% Secure'}</p>
-                  <p className="text-[10px] text-teal-100 font-normal">{lang === 'ar' ? 'منصة مشفرة ومحميّة' : 'SSL encrypted platform'}</p>
-                </div>
+              <div className="relative w-full sm:w-80">
+                <Hash
+                  size={16}
+                  className={`absolute ${isAr ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 text-neutral-400`}
+                />
+                <input
+                  type="text"
+                  placeholder={t.searchOrdersPlaceholder}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className={`w-full py-2.5 ${isAr ? 'pr-10 pl-4' : 'pl-10 pr-4'} rounded-lg bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 focus:border-emerald-500 outline-none font-mono text-xs text-neutral-900 dark:text-neutral-100`}
+                />
               </div>
+            </div>
 
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#015856] flex items-center justify-center text-amber-300 shrink-0 text-sm">
-                  🎧
-                </div>
-                <div>
-                  <p className="font-extrabold text-white leading-tight">{lang === 'ar' ? 'دعم 24/7' : '24/7 Support'}</p>
-                  <p className="text-[10px] text-teal-100 font-normal">{lang === 'ar' ? 'جاهزون لمساعدتك دائماً' : 'Always here to help you'}</p>
-                </div>
+            {orders.length === 0 ? (
+              <div className="text-center py-20 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 space-y-2">
+                <Smartphone className="mx-auto text-neutral-400 mb-3" size={32} />
+                <h3 className=" font-semibold text-lg text-neutral-900 dark:text-neutral-50">
+                  {isAr ? 'لا توجد طلبات بعد' : 'No orders yet'}
+                </h3>
+                <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                  {isAr ? 'ابدأ في طلب الخدمات وستظهر هنا' : 'Place an order and track its status here'}
+                </p>
               </div>
+            ) : (
+              (() => {
+                const cleanQuery = searchQuery.trim().replace(/^(id:?|#)\s*/i, '').trim();
+                if (!cleanQuery) {
+                  return (
+                    <div className="text-center py-20 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 space-y-2">
+                      <Hash className="mx-auto text-emerald-500 mb-3" size={32} />
+                      <h3 className=" font-semibold text-lg text-neutral-900 dark:text-neutral-50">
+                        {isAr ? 'البحث برقم الطلب كاملاً' : 'Search by Full Order ID'}
+                      </h3>
+                      <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-sm mx-auto">
+                        {isAr
+                          ? 'يرجى كتابة رقم الطلب كاملاً ليظهر طلبك وتتمكن من متابعته واستلام بياناته.'
+                          : 'Enter your complete order ID above to view status and claim details.'}
+                      </p>
+                    </div>
+                  );
+                }
+                const filtered = orders.filter((o) => o.id.toString() === cleanQuery);
+                if (filtered.length === 0) {
+                  return (
+                    <div className="text-center py-20 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 space-y-2">
+                      <Search className="mx-auto text-rose-500 mb-3" size={32} />
+                      <h3 className=" font-semibold text-lg text-neutral-900 dark:text-neutral-50">
+                        {isAr ? 'لم يتم العثور على هذا الطلب' : 'No Order Found'}
+                      </h3>
+                      <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                        {isAr
+                          ? 'يرجى التأكد من كتابة رقم الطلب بالكامل وبشكل صحيح.'
+                          : 'Please check that the full order ID was entered correctly.'}
+                      </p>
+                    </div>
+                  );
+                }
+                return filtered.map((order) => (
+                  <div
+                    key={order.id}
+                    className="bg-white dark:bg-[#171A21] p-6 rounded-xl border border-slate-200 dark:border-white/10 flex flex-col sm:flex-row items-start sm:items-center gap-5"
+                  >
+                    <div className="w-16 h-16 bg-slate-100 dark:bg-[#1E222B] rounded-xl overflow-hidden shrink-0 border border-slate-200 dark:border-white/10 flex items-center justify-center p-2">
+                      <img
+                        src={order.productImage && !order.productImage.includes('i.ibb.co') ? order.productImage : './ws-icon.svg'}
+                        alt={order.productName}
+                        className="w-full h-full object-contain"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.onerror = null;
+                          e.currentTarget.src = './ws-icon.svg';
+                        }}
+                      />
+                    </div>
+                    <div className="flex-grow space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                        <span
+                          className={`font-semibold ${
+                            order.status === 'accepted'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : order.status === 'rejected'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {order.status === 'accepted'
+                            ? t.statusAccepted
+                            : order.status === 'rejected'
+                              ? t.statusRejected
+                              : t.statusPending}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">#{order.id}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{new Date(order.timestamp).toLocaleString()}</span>
+                      </div>
+                      <h4 className=" font-semibold text-neutral-950 dark:text-neutral-50 text-lg">
+                        {order.productName}
+                      </h4>
+                      {(order.details.username || order.details.email || order.details.sn) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs font-mono text-neutral-600 dark:text-neutral-300">
+                          {order.details.username && <span>User: {order.details.username}</span>}
+                          {order.details.email && <span>Email: {order.details.email}</span>}
+                          {order.details.sn && <span>SN: {order.details.sn}</span>}
+                        </div>
+                      )}
+                    </div>
+                    <div className="shrink-0 flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-semibold text-sm tabular-nums text-neutral-950 dark:text-white px-3 py-1.5">
+                        {order.totalPrice}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(order.id.toString(), order.id.toString())}
+                        className="px-3 py-2 bg-slate-200/70 dark:bg-white/[0.06] hover:text-emerald-600 dark:hover:text-emerald-400 rounded-lg font-mono text-xs font-semibold cursor-pointer"
+                      >
+                        {copyStatus === order.id.toString() ? t.copied : isAr ? 'نسخ الكود' : 'Copy ID'}
+                      </button>
+                      {order.status === 'accepted' && (
+                        <a
+                          href={`https://wa.me/201002240615?text=${encodeURIComponent(
+                            `مرحباً أستاذ وليد، تم قبول طلبي بنجاح على الموقع ✅\n🔢 رقم الطلب: #${order.id}\n📦 الخدمة: ${order.productName}\n${order.details.username ? `👤 اسم المستخدم: ${order.details.username}\n` : ''}${order.details.email ? `📧 البريد: ${order.details.email}\n` : ''}أرجو إرسال بيانات التفعيل / التسليم.`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                        >
+                          <WhatsAppIcon className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'استلام عبر واتساب' : 'Claim on WhatsApp'}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ));
+              })()
+            )}
+          </motion.div>
+        )}
 
+        {/* TAB: TECHNICAL SUPPORT */}
+        {activeTab === 'support' && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8 max-w-4xl mx-auto">
+            <div className="space-y-1 border-b border-slate-200 dark:border-white/10 pb-5">
+              <p className="text-xs font-medium uppercase tracking-[0.14em] text-emerald-600 dark:text-emerald-400">
+                {isAr ? 'خدمة العملاء' : 'Direct Channels'}
+              </p>
+              <h1 className=" font-semibold text-3xl text-neutral-950 dark:text-neutral-50 tracking-tight">
+                {t.supportTab}
+              </h1>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <a
+                href={WHATSAPP_LINK}
+                target="_blank"
+                rel="noreferrer"
+                className="group p-6 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 hover:border-emerald-500 transition-all hover:-translate-y-0.5 space-y-4"
+              >
+                <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-white/[0.06] flex items-center justify-center text-[#25D366]">
+                  <WhatsAppIcon className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">WhatsApp Support</p>
+                  <p className="font-mono font-semibold text-base tabular-nums text-neutral-950 dark:text-neutral-50 group-hover:text-emerald-600 dark:group-hover:text-emerald-500 transition-colors">
+                    {VODAFONE_NUMBER}
+                  </p>
+                </div>
+              </a>
+
+              <a
+                href="https://www.facebook.com/walid.salah.359716/about"
+                target="_blank"
+                rel="noreferrer"
+                className="group p-6 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 hover:border-emerald-500 transition-all hover:-translate-y-0.5 space-y-4"
+              >
+                <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-white/[0.06] flex items-center justify-center text-blue-600 dark:text-blue-400">
+                  <Facebook size={22} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">Facebook</p>
+                  <p className=" font-semibold text-base text-neutral-950 dark:text-neutral-50 group-hover:text-emerald-600 dark:group-hover:text-emerald-500 transition-colors">
+                    Walid Salah
+                  </p>
+                </div>
+              </a>
+
+              <a
+                href="https://www.instagram.com/waleed_salah_00/"
+                target="_blank"
+                rel="noreferrer"
+                className="group p-6 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 hover:border-emerald-500 transition-all hover:-translate-y-0.5 space-y-4"
+              >
+                <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-white/[0.06] flex items-center justify-center text-rose-500">
+                  <Instagram size={22} />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">Instagram</p>
+                  <p className="font-mono font-semibold text-base text-neutral-950 dark:text-neutral-50 group-hover:text-emerald-600 dark:group-hover:text-emerald-500 transition-colors">
+                    @waleed_salah_00
+                  </p>
+                </div>
+              </a>
+            </div>
+
+            <div className="bg-white dark:bg-[#171A21] p-8 rounded-xl border border-slate-200 dark:border-white/10 space-y-4">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#015856] flex items-center justify-center text-amber-300 shrink-0 text-sm">
-                  💳
+                <Wallet size={20} className="text-emerald-500" />
+                <h2 className=" font-semibold text-lg text-neutral-950 dark:text-neutral-50">
+                  {t.paymentTitle}
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-200 dark:border-white/10 text-sm">
+                <div>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.vodafone}</p>
+                  <p className="font-mono font-semibold tabular-nums mt-0.5">{VODAFONE_NUMBER}</p>
                 </div>
                 <div>
-                  <p className="font-extrabold text-white leading-tight">{lang === 'ar' ? 'شحن سهل' : 'Easy Recharge'}</p>
-                  <p className="text-[10px] text-teal-100 font-normal">{lang === 'ar' ? 'فودافون كاش، إنستا باي، بينانس' : 'Binance, Vodafone, InstaPay'}</p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.instapay}</p>
+                  <p className="font-mono font-semibold tabular-nums mt-0.5">{INSTAPAY_NUMBER}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.binance}</p>
+                  <p className="font-mono font-semibold tabular-nums mt-0.5">{BINANCE_ID}</p>
                 </div>
               </div>
             </div>
+          </motion.div>
+        )}
+
+        {/* TAB: ADMIN PANEL */}
+        {activeTab === 'admin' && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8">
+            {!isAdminLoggedIn ? (
+              <div className="max-w-md mx-auto bg-white dark:bg-[#171A21] p-8 rounded-xl border border-slate-200 dark:border-white/10 text-center space-y-6">
+                <div className="w-14 h-14 bg-slate-100 dark:bg-white/[0.06] rounded-xl flex items-center justify-center mx-auto text-emerald-500">
+                  <Lock size={24} />
+                </div>
+                <h2 className="text-xl font-semibold ">{t.adminLoginTitle}</h2>
+                <form onSubmit={handleAdminLogin} className="space-y-4">
+                  <div className="relative">
+                    <input
+                      type={showAdminPassword ? "text" : "password"}
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder={t.adminPasswordPlaceholder}
+                      className={`w-full px-4 py-3 bg-slate-50 dark:bg-[#0F1115] rounded-lg border border-slate-200 dark:border-white/10 text-center font-semibold outline-none focus:border-emerald-500 text-neutral-900 dark:text-white ${isAr ? 'pl-11' : 'pr-11'}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPassword(!showAdminPassword)}
+                      className={`absolute ${isAr ? 'left-3.5' : 'right-3.5'} top-1/2 -translate-y-1/2 text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer`}
+                      title={showAdminPassword ? "Hide" : "Show"}
+                    >
+                      {showAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    className="w-full py-3 bg-neutral-950 dark:bg-emerald-600 hover:bg-neutral-800 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold text-sm transition-colors cursor-pointer"
+                  >
+                    {t.adminLoginButton}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="space-y-8">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-5">
+                  <div className="flex items-center gap-3">
+                    <Unlock className="text-emerald-500" size={22} />
+                    <div>
+                      <h2 className="text-2xl font-semibold ">{t.adminPanelTitle}</h2>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                        {isAr ? 'تم التحقق من الجلسة' : 'Session Authenticated'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <div className="flex p-1 rounded-lg bg-slate-200/70 dark:bg-white/[0.06]">
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab('tools')}
+                        className={`px-4 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
+                          adminTab === 'tools'
+                            ? 'bg-white dark:bg-[#1E222B] text-neutral-950 dark:text-white shadow-xs'
+                            : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
+                      >
+                        {t.adminManageProducts}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab('orders')}
+                        className={`px-4 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
+                          adminTab === 'orders'
+                            ? 'bg-white dark:bg-[#1E222B] text-neutral-950 dark:text-white shadow-xs'
+                            : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
+                      >
+                        {t.adminManageOrders} ({orders.length})
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAdminLogout}
+                      className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/10 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <LogOut size={14} />
+                      <span>{t.adminLogoutButton}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* ADMIN VIEW: TOOLS MANAGER */}
+                {adminTab === 'tools' && (
+                  <div className="space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="relative flex-grow max-w-sm">
+                        <Search size={15} className={`absolute ${isAr ? 'right-3.5' : 'left-3.5'} top-1/2 -translate-y-1/2 text-neutral-400`} />
+                        <input
+                          type="text"
+                          placeholder={t.searchPlaceholder}
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className={`w-full py-2.5 ${isAr ? 'pr-9 pl-3' : 'pl-9 pr-3'} rounded-lg bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 text-xs outline-none focus:border-emerald-500`}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={openAddProduct}
+                        className="px-4 py-2.5 bg-neutral-950 dark:bg-emerald-600 hover:bg-neutral-800 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold text-xs flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Plus size={15} />
+                        <span>{t.adminAddProduct}</span>
+                      </button>
+                    </div>
+
+                    <div className="bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden divide-y divide-[#E5E2DB] dark:divide-white/[0.08]">
+                      {products
+                        .filter((p) => {
+                          const q = searchQuery.toLowerCase();
+                          return p.name.toLowerCase().includes(q) || (p.nameEn || '').toLowerCase().includes(q);
+                        })
+                        .sort((a, b) => b.id - a.id)
+                        .map((product) => (
+                          <div key={product.id} className="p-4 flex items-center justify-between gap-4 flex-wrap sm:flex-nowrap">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-12 h-10 bg-slate-100 dark:bg-[#1E222B] rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-white/10 flex items-center justify-center p-1">
+                                <img
+                                  src={getSafeProductImage(product)}
+                                  alt=""
+                                  className="w-full h-full object-contain"
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    e.currentTarget.onerror = null;
+                                    e.currentTarget.src = TOOL_PERMANENT_IMAGES[product.id] || './ws-icon.svg';
+                                  }}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <h4 className="font-semibold text-sm text-neutral-900 dark:text-neutral-100 truncate">
+                                  {product.name}
+                                </h4>
+                                <div className="flex items-center gap-2 mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                                  <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                                    ${product.priceUsd}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{product.category}</span>
+                                  {product.duration && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{product.duration}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-3 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => toggleProductAvailability(product.id, product.isAvailable)}
+                                className={`px-3 py-1 rounded-md text-xs font-semibold border transition-colors cursor-pointer ${
+                                  product.isAvailable !== false
+                                    ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10'
+                                    : 'border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
+                                }`}
+                              >
+                                {product.isAvailable !== false
+                                  ? isAr ? 'متاحة' : 'Available'
+                                  : isAr ? 'غير متاحة' : 'Unavailable'}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => openEditProduct(product)}
+                                className="p-2 text-neutral-400 hover:text-emerald-500 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                                title={t.adminEditProduct}
+                              >
+                                <Edit3 size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(product.id)}
+                                className="p-2 text-neutral-400 hover:text-rose-500 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                                title={t.adminDeleteProduct}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* ADMIN VIEW: ORDERS MANAGER */}
+                {adminTab === 'orders' && (
+                  <div className="space-y-6">
+                    {orders.length === 0 ? (
+                      <div className="text-center py-14 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10">
+                        <p className="text-neutral-500 dark:text-neutral-400 text-sm">
+                          {isAr ? 'لا توجد طلبات مسجلة حالياً.' : 'No orders found yet.'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 overflow-hidden divide-y divide-[#E5E2DB] dark:divide-white/[0.08]">
+                        {orders.map((order) => (
+                          <div key={order.id} className="p-5 space-y-4">
+                            <div className="flex justify-between items-start gap-4 flex-wrap">
+                              <div className="flex gap-3 items-center">
+                                <div className="w-12 h-10 bg-slate-100 dark:bg-[#1E222B] rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-white/10 flex items-center justify-center p-1">
+                                  <img
+                                    src={order.productImage && !order.productImage.includes('i.ibb.co') ? order.productImage : './ws-icon.svg'}
+                                    alt=""
+                                    className="w-full h-full object-contain"
+                                    onError={(e) => {
+                                      e.currentTarget.onerror = null;
+                                      e.currentTarget.src = './ws-icon.svg';
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <h4 className="font-semibold text-sm text-neutral-950 dark:text-neutral-50">
+                                    {order.productName}
+                                  </h4>
+                                  <p className="text-xs text-neutral-500 dark:text-neutral-400 font-mono">
+                                    {order.paymentType} · #{order.id}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0 text-xs">
+                                <span
+                                  className={`font-semibold ${
+                                    order.status === 'accepted'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : order.status === 'rejected'
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {order.status === 'accepted'
+                                    ? t.statusAccepted
+                                    : order.status === 'rejected'
+                                      ? t.statusRejected
+                                      : t.statusPending}
+                                </span>
+                                <span aria-hidden="true" className="text-neutral-300 dark:text-white/20">·</span>
+                                <span className="font-mono font-semibold tabular-nums text-neutral-950 dark:text-white">
+                                  {order.totalPrice}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="p-3.5 bg-slate-50 dark:bg-[#0F1115] rounded-lg space-y-1 text-xs text-neutral-600 dark:text-neutral-300 font-mono">
+                              {order.details.sn && <p>SN: {order.details.sn}</p>}
+                              {order.details.username && <p>Username: {order.details.username}</p>}
+                              {order.details.email && <p>Email: {order.details.email}</p>}
+                              {order.details.whatsappNumber && <p>WhatsApp: {order.details.whatsappNumber}</p>}
+                              {order.details.size && <p>Size: {order.details.size}</p>}
+                              {order.details.remoteTool && (
+                                <p>
+                                  Remote: {order.details.remoteTool.toUpperCase()} ({order.details.ultraId || order.details.anyDeskId})
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleOrder(order.id, 'accepted')}
+                                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                              >
+                                {isAr ? 'قبول الطلب' : 'Accept Order'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleOrder(order.id, 'rejected')}
+                                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                              >
+                                {isAr ? 'رفض الطلب' : 'Reject Order'}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </motion.div>
+        )}
+      </main>
+
+      {/* Simple Footer */}
+      <footer className="border-t border-slate-200 dark:border-white/10 mt-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-slate-900 dark:text-white">Walid Sala7</span>
+            <span aria-hidden="true">·</span>
+            <span>{isAr ? 'فودافون كاش · إنستا باي · بينانس' : 'Vodafone Cash · InstaPay · Binance'}</span>
           </div>
-        </main>
-      </div>
-
-
+          <span>{t.rights}</span>
+        </div>
+      </footer>
 
       {/* CHECKOUT POPUP MODAL */}
       <AnimatePresence>
         {selectedProduct && (
-          <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div 
-              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
-              className="bg-white dark:bg-[#060B18] rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[90vh] overflow-hidden shadow-2xl flex flex-col border border-gold/10"
+          <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-xs">
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="bg-white dark:bg-[#171A21] rounded-t-2xl sm:rounded-2xl w-full max-w-md max-h-[90vh] overflow-hidden shadow-2xl flex flex-col border border-slate-200 dark:border-white/10"
             >
-              <div className="p-5 border-b dark:border-gold/10 flex justify-between items-center bg-white dark:bg-[#060B18] sticky top-0 z-20">
-                <h3 className="font-black text-slate-900 dark:text-white text-lg tracking-tight font-display">{t.selectPayment}</h3>
-                <button onClick={() => setSelectedProduct(null)} className="p-2 hover:bg-gold/10 rounded-xl">
-                  <X className="text-slate-400 hover:text-gold" size={20} />
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-white/10 flex justify-between items-center bg-white dark:bg-[#171A21] sticky top-0 z-20">
+                <h3 className=" font-semibold text-neutral-950 dark:text-neutral-50 text-base">
+                  {t.selectPayment}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedProduct(null)}
+                  className="p-2 hover:bg-neutral-100 dark:hover:bg-white/10 rounded-lg text-neutral-500 hover:text-neutral-950 dark:hover:text-white transition-colors cursor-pointer"
+                >
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="flex-grow overflow-y-auto p-5 space-y-6">
+              <div className="flex-grow overflow-y-auto p-6 space-y-6">
                 {orderSuccess ? (
-                  <div className="text-center py-8 space-y-6">
+                  <div className="text-center py-6 space-y-6">
                     {orderStatus === "pending" ? (
                       <div className="space-y-4">
-                        <div className="w-24 h-24 bg-gold/10 text-gold rounded-full flex items-center justify-center mx-auto border border-gold/25 animate-pulse">
-                          <span className="text-xl font-black">{Math.floor(timer / 60)}:{(timer % 60).toString().padStart(2, '0')}</span>
+                        <div className="w-24 h-24 bg-slate-100 dark:bg-white/[0.06] text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto border border-emerald-500/40">
+                          <span className="text-xl font-mono font-semibold tabular-nums">
+                            {Math.floor(timer / 60)}:{(timer % 60).toString().padStart(2, '0')}
+                          </span>
                         </div>
-                        <h3 className="font-black text-xl tracking-tight uppercase font-display">{t.statusPending}</h3>
-                        <div className="bg-gold/5 p-4 rounded-2xl border border-gold/10">
-                          <p className="text-[10px] text-gold font-black uppercase tracking-wider mb-2">{t.orderCodeLabel}</p>
-                          <span className="text-2xl font-black font-mono block text-slate-900 dark:text-white">{orderId}</span>
-                          <button onClick={() => handleCopy(orderId?.toString() || "", 'order_code')} className="mt-3 px-4 py-1.5 bg-white dark:bg-[#060B18] text-gold border border-gold/20 hover:border-gold rounded-xl font-black text-xs">
+                        <h3 className=" font-semibold text-xl">{t.statusPending}</h3>
+                        <div className="bg-slate-50 dark:bg-[#0F1115] p-4 rounded-xl border border-slate-200 dark:border-white/10 space-y-2">
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">{t.orderCodeLabel}</p>
+                          <span className="text-2xl font-semibold font-mono tabular-nums block text-neutral-950 dark:text-white">
+                            {orderId}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(orderId?.toString() || "", 'order_code')}
+                            className="mt-2 px-4 py-1.5 bg-white dark:bg-[#1E222B] text-emerald-600 dark:text-emerald-400 border border-slate-200 dark:border-white/10 hover:border-emerald-500 rounded-lg font-semibold text-xs cursor-pointer"
+                          >
                             {copyStatus === 'order_code' ? t.copied : t.copyCode}
                           </button>
                         </div>
-                        <p className="text-slate-400 font-bold text-xs leading-relaxed max-w-[280px] mx-auto">{t.waitOwner}</p>
+                        <p className="text-neutral-500 dark:text-neutral-400 text-xs leading-relaxed max-w-[280px] mx-auto">
+                          {t.waitOwner}
+                        </p>
                       </div>
                     ) : orderStatus === "accepted" ? (
-                      <div className="space-y-4 text-right" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-                        {/* Header Badge */}
+                      <div className="space-y-4 text-start" dir={isAr ? 'rtl' : 'ltr'}>
                         <div className="text-center space-y-2">
-                          <div className="w-16 h-16 bg-emerald-500/10 text-emerald-500 rounded-full flex items-center justify-center mx-auto border border-emerald-500/30">
-                            <CheckCircle2 size={36} className="animate-bounce" />
+                          <div className="w-16 h-16 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto border border-emerald-500/30">
+                            <CheckCircle2 size={32} />
                           </div>
-                          <h3 className="font-black text-xl text-emerald-600 dark:text-emerald-400 uppercase tracking-tight">
-                            {lang === 'ar' ? 'تم قبول وتأكيد طلبك بنجاح! 🎉' : 'Order Confirmed & Activated! 🎉'}
+                          <h3 className=" font-semibold text-xl text-emerald-600 dark:text-emerald-400">
+                            {isAr ? 'تم قبول وتأكيد طلبك بنجاح' : 'Order Confirmed'}
                           </h3>
-                          <p className="text-slate-500 dark:text-slate-400 font-bold text-xs max-w-sm mx-auto leading-relaxed">
-                            {lang === 'ar' 
-                              ? 'تم تأكيد عملية الدفع واعتماد طلبك من الإدارة. بيانات طلبك جاهزة أدناه ويمكنك استلام التفعيل فوراً.' 
-                              : 'Payment has been verified and your order is confirmed! Your service is ready below.'}
+                          <p className="text-neutral-500 dark:text-neutral-400 text-xs max-w-sm mx-auto leading-relaxed">
+                            {isAr
+                              ? 'تم تأكيد عملية الدفع واعتماد طلبك من الإدارة. بيانات طلبك جاهزة أدناه ويمكنك استلام التفعيل فوراً.'
+                              : 'Payment verified and your order is confirmed. Your activation summary is ready below.'}
                           </p>
                         </div>
 
-                        {/* Order Confirmation & Delivery Details Card */}
-                        <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-emerald-500/30 space-y-3.5 shadow-sm">
-                          {/* Order ID & Status Banner */}
-                          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700/60">
+                        <div className="bg-slate-50 dark:bg-[#0F1115] p-4 rounded-xl border border-slate-200 dark:border-white/10 space-y-3.5">
+                          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
                             <div>
-                              <span className="text-[10px] font-black uppercase text-slate-400 block tracking-wider">
-                                {lang === 'ar' ? 'كود الطلب' : 'ORDER ID'}
+                              <span className="text-xs text-neutral-500 dark:text-neutral-400 block">
+                                {isAr ? 'كود الطلب' : 'Order ID'}
                               </span>
-                              <span className="font-mono font-black text-lg text-slate-900 dark:text-white">
+                              <span className="font-mono font-semibold tabular-nums text-lg text-neutral-950 dark:text-white">
                                 #{orderId}
                               </span>
                             </div>
                             <button
+                              type="button"
                               onClick={() => handleCopy(orderId?.toString() || "", 'order_code_accepted')}
-                              className="px-3 py-1.5 bg-white dark:bg-slate-700 text-gold border border-gold/30 hover:border-gold rounded-xl font-black text-xs transition-all shadow-sm active:scale-95 flex items-center gap-1.5"
+                              className="px-3 py-1.5 bg-white dark:bg-[#1E222B] text-emerald-600 dark:text-emerald-400 border border-slate-200 dark:border-white/10 hover:border-emerald-500 rounded-lg font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
                             >
                               <Check size={12} />
                               <span>{copyStatus === 'order_code_accepted' ? t.copied : t.copyCode}</span>
                             </button>
                           </div>
 
-                          {/* Product & Summary */}
                           <div className="flex items-center gap-3">
-                            <div className="w-12 h-12 bg-white dark:bg-slate-900 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 p-1 shrink-0 flex items-center justify-center">
-                              <img 
-                                src={getSafeProductImage(selectedProduct)} 
-                                alt="" 
-                                className="w-full h-full object-contain" 
+                            <div className="w-12 h-12 bg-white dark:bg-[#1E222B] rounded-lg overflow-hidden border border-slate-200 dark:border-white/10 p-1.5 shrink-0 flex items-center justify-center">
+                              <img
+                                src={getSafeProductImage(selectedProduct)}
+                                alt=""
+                                className="w-full h-full object-contain"
                               />
                             </div>
                             <div className="min-w-0 flex-grow">
-                              <h4 className="font-black text-xs text-slate-900 dark:text-white truncate">
-                                {lang === 'en' && selectedProduct.nameEn ? selectedProduct.nameEn : selectedProduct.name}
+                              <h4 className="font-semibold text-sm text-neutral-950 dark:text-white truncate">
+                                {!isAr && selectedProduct.nameEn ? selectedProduct.nameEn : selectedProduct.name}
                               </h4>
-                              <p className="text-[11px] font-extrabold text-gold">
+                              <p className="font-mono text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                                 {formatPrice(
-                                  (selectedProduct.sizeOptions && selectedSize && selectedProduct.sizePrices?.[selectedSize]) 
-                                    ? selectedProduct.sizePrices[selectedSize] 
-                                    : selectedProduct.priceUsd, 
-                                  true, 
+                                  selectedProduct.sizeOptions && selectedSize && selectedProduct.sizePrices?.[selectedSize]
+                                    ? selectedProduct.sizePrices[selectedSize]
+                                    : selectedProduct.priceUsd,
+                                  true,
                                   selectedProduct.category !== 'rent'
                                 )}
                               </p>
                             </div>
-                            {selectedProduct.duration && (
-                              <span className="bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-black text-[10px] px-2.5 py-1 rounded-lg uppercase shrink-0">
-                                {selectedProduct.duration}
-                              </span>
-                            )}
                           </div>
 
-                          {/* Filled User Details */}
-                          <div className="bg-white dark:bg-[#060B18] p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
-                            <div className="text-[10px] font-black uppercase text-[#027a78] dark:text-teal-400 mb-1">
-                              {lang === 'ar' ? '📋 بيانات الاستلام والتفعيل المسجلة:' : '📋 Registered Activation Details:'}
-                            </div>
+                          <div className="bg-white dark:bg-[#171A21] p-3 rounded-lg border border-slate-200 dark:border-white/10 space-y-1.5 text-xs text-neutral-700 dark:text-neutral-200">
                             {username && (
                               <div className="flex justify-between items-center py-0.5">
-                                <span className="text-slate-400">{lang === 'ar' ? 'اسم المستخدم (Username):' : 'Username:'}</span>
-                                <span className="font-mono font-black text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">{username}</span>
+                                <span className="text-neutral-500">{isAr ? 'اسم المستخدم:' : 'Username:'}</span>
+                                <span className="font-mono font-semibold">{username}</span>
                               </div>
                             )}
                             {email && (
                               <div className="flex justify-between items-center py-0.5">
-                                <span className="text-slate-400">{lang === 'ar' ? 'البريد الإلكتروني (Email):' : 'Email:'}</span>
-                                <span className="font-mono font-black text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">{email}</span>
+                                <span className="text-neutral-500">{isAr ? 'البريد الإلكتروني:' : 'Email:'}</span>
+                                <span className="font-mono font-semibold">{email}</span>
                               </div>
                             )}
                             {sn && (
                               <div className="flex justify-between items-center py-0.5">
-                                <span className="text-slate-400">{lang === 'ar' ? 'السيريال (SN):' : 'Serial Number:'}</span>
-                                <span className="font-mono font-black text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">{sn}</span>
+                                <span className="text-neutral-500">{isAr ? 'السيريال:' : 'SN:'}</span>
+                                <span className="font-mono font-semibold">{sn}</span>
                               </div>
                             )}
                             {selectedProduct.category === 'rent' && (
-                              <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                                <p className="text-emerald-600 dark:text-emerald-400 font-extrabold">
-                                  {lang === 'ar' 
-                                    ? `🖥️ سيتم الدخول عبر ${remoteTool === 'ultra' ? 'UltraViewer' : 'AnyDesk'} والبدء فوراً على جهازك.` 
-                                    : `🖥️ Technician will connect via ${remoteTool === 'ultra' ? 'UltraViewer' : 'AnyDesk'} immediately.`}
-                                </p>
-                              </div>
+                              <p className="text-emerald-600 dark:text-emerald-400 font-medium pt-1">
+                                {isAr
+                                  ? `سيتم الدخول عبر ${remoteTool === 'ultra' ? 'UltraViewer' : 'AnyDesk'} والبدء على جهازك.`
+                                  : `Technician will connect via ${remoteTool === 'ultra' ? 'UltraViewer' : 'AnyDesk'} shortly.`}
+                              </p>
                             )}
                             {selectedProduct.category === 'server' && (
-                              <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                                <p className="text-emerald-600 dark:text-emerald-400 font-extrabold">
-                                  {lang === 'ar' 
-                                    ? `⚡ جاري تفعيل الباقة لحسابك (${username || email || ''}). مدة التسليم: ${selectedProduct.duration || '1-6 ساعات'}.` 
-                                    : `⚡ Account activation in progress. Delivery: ${selectedProduct.duration || '1-6 Hours'}.`}
-                                </p>
-                              </div>
+                              <p className="text-emerald-600 dark:text-emerald-400 font-medium pt-1">
+                                {isAr
+                                  ? `جاري تفعيل الباقة لحسابك. مدة التسليم: ${selectedProduct.duration || '1-6 ساعات'}.`
+                                  : `Activation in progress. Delivery: ${selectedProduct.duration || '1-6 Hours'}.`}
+                              </p>
                             )}
                           </div>
 
-                          {/* Direct Download Tool Link if available */}
                           {selectedProduct.downloadLink && (
                             <a
                               href={selectedProduct.downloadLink}
                               target="_blank"
                               rel="noreferrer"
-                              className="w-full py-2.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all shadow-sm"
+                              className="w-full py-2.5 bg-neutral-900 dark:bg-white/10 hover:bg-neutral-800 text-white rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
                             >
                               <Download size={14} />
-                              <span>{lang === 'ar' ? 'تحميل برنامج الأداة المباشر' : 'Download Tool Software'}</span>
+                              <span>{isAr ? 'تحميل برنامج الأداة المباشر' : 'Download Tool Software'}</span>
                             </a>
                           )}
                         </div>
 
-                        {/* Instant WhatsApp Delivery & Claim Button */}
                         <a
                           href={`https://wa.me/201002240615?text=${encodeURIComponent(
                             `مرحباً أستاذ وليد، تم قبول طلبي بنجاح على الموقع ✅\n🔢 رقم الطلب: #${orderId}\n📦 الخدمة: ${selectedProduct.name}\n${username ? `👤 اسم المستخدم: ${username}\n` : ''}${email ? `📧 البريد: ${email}\n` : ''}${sn ? `🆔 SN: ${sn}\n` : ''}أرجو إرسال بيانات التفعيل / التسليم.`
                           )}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="w-full py-3.5 bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-500/20"
+                          className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
                         >
-                          <WhatsAppIcon className="w-5 h-5" />
-                          <span>{lang === 'ar' ? 'استلام بيانات التفعيل عبر واتساب فوراً' : 'Claim Activation Details via WhatsApp'}</span>
+                          <WhatsAppIcon className="w-4 h-4" />
+                          <span>{isAr ? 'استلام بيانات التفعيل عبر واتساب فوراً' : 'Claim Activation Details via WhatsApp'}</span>
                         </a>
 
-                        {/* Navigation Actions */}
                         <div className="flex gap-2 pt-1">
-                          <button 
+                          <button
+                            type="button"
                             onClick={() => {
                               setSelectedProduct(null);
                               setActiveTab('orders');
                               setSearchQuery(orderId ? orderId.toString() : '');
                             }}
-                            className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold text-xs transition-all"
+                            className="flex-1 py-2.5 bg-slate-200/70 dark:bg-white/[0.06] text-neutral-800 dark:text-neutral-200 rounded-lg font-semibold text-xs cursor-pointer"
                           >
-                            {lang === 'ar' ? 'عرض في سجل الطلبات' : 'View in Orders History'}
+                            {isAr ? 'عرض في سجل الطلبات' : 'View in Orders'}
                           </button>
-                          <button 
-                            onClick={() => setSelectedProduct(null)} 
-                            className="flex-1 py-3 bg-gold text-[#060B18] hover:opacity-90 rounded-xl font-black text-xs uppercase transition-all"
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProduct(null)}
+                            className="flex-1 py-2.5 bg-neutral-950 dark:bg-emerald-600 text-white dark:text-slate-950 rounded-lg font-semibold text-xs cursor-pointer"
                           >
                             {t.close}
                           </button>
@@ -1543,10 +1865,14 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="space-y-4">
-                        <XCircle className="mx-auto text-rose-500" size={64} />
-                        <h3 className="font-black text-xl uppercase tracking-tight">{t.rejected}</h3>
-                        <p className="text-slate-400 font-bold text-xs">{t.rejectedMsg}</p>
-                        <button onClick={() => setOrderSuccess(false)} className="w-full py-4 bg-slate-100 dark:bg-slate-800 rounded-xl font-black text-sm uppercase">
+                        <XCircle className="mx-auto text-rose-500" size={48} />
+                        <h3 className=" font-semibold text-xl">{t.rejected}</h3>
+                        <p className="text-neutral-500 dark:text-neutral-400 text-xs">{t.rejectedMsg}</p>
+                        <button
+                          type="button"
+                          onClick={() => setOrderSuccess(false)}
+                          className="w-full py-3 bg-slate-200/70 dark:bg-white/[0.06] rounded-lg font-semibold text-sm cursor-pointer"
+                        >
                           {t.backToStore}
                         </button>
                       </div>
@@ -1554,27 +1880,29 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6">
-                    {/* Step 1: Summary */}
-                    <div className="bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-slate-100 dark:border-slate-800/60 flex items-center gap-4">
-                      <div className="w-16 h-12 bg-[#027a78]/10 rounded-lg flex items-center justify-center border border-[#027a78]/20 shrink-0 overflow-hidden p-1">
-                        <img 
-                          src={getSafeProductImage(selectedProduct)} 
-                          className="w-full h-full object-contain rounded-lg" 
-                          alt="" 
+                    {/* Summary */}
+                    <div className="bg-slate-50 dark:bg-[#0F1115] p-4 rounded-xl border border-slate-200 dark:border-white/10 flex items-center gap-4">
+                      <div className="w-14 h-14 bg-white dark:bg-[#1E222B] rounded-lg flex items-center justify-center border border-slate-200 dark:border-white/10 shrink-0 overflow-hidden p-2">
+                        <img
+                          src={getSafeProductImage(selectedProduct)}
+                          className="w-full h-full object-contain"
+                          alt=""
                           onError={(e) => {
                             e.currentTarget.onerror = null;
                             e.currentTarget.src = TOOL_PERMANENT_IMAGES[selectedProduct.id] || './ws-icon.svg';
                           }}
                         />
                       </div>
-                      <div className="flex-grow">
-                        <h4 className="font-bold text-sm">{selectedProduct.name}</h4>
-                        <span className="text-xs font-black text-gold mt-1 block">
+                      <div className="flex-grow min-w-0">
+                        <h4 className=" font-semibold text-sm text-neutral-950 dark:text-neutral-50 truncate">
+                          {!isAr && selectedProduct.nameEn ? selectedProduct.nameEn : selectedProduct.name}
+                        </h4>
+                        <span className="font-mono font-semibold text-sm tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 block">
                           {formatPrice(
-                            (selectedProduct.sizeOptions && selectedSize && selectedProduct.sizePrices?.[selectedSize]) 
-                              ? selectedProduct.sizePrices[selectedSize] 
-                              : selectedProduct.priceUsd, 
-                            true, 
+                            selectedProduct.sizeOptions && selectedSize && selectedProduct.sizePrices?.[selectedSize]
+                              ? selectedProduct.sizePrices[selectedSize]
+                              : selectedProduct.priceUsd,
+                            true,
                             selectedProduct.category !== 'rent'
                           )}
                         </span>
@@ -1583,17 +1911,21 @@ export default function App() {
 
                     {/* Step 2: Configuration inputs */}
                     <div className="space-y-4">
-                      {/* Optional Sizes for Halabtech */}
                       {selectedProduct.sizeOptions && (
                         <div className="space-y-2">
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider">{lang === 'ar' ? 'اختر الحجم:' : 'Select Size:'}</label>
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                            {isAr ? 'اختر الحجم:' : 'Select Size:'}
+                          </label>
                           <div className="grid grid-cols-2 gap-2">
-                            {selectedProduct.sizeOptions.map(option => (
-                              <button 
-                                key={option} 
-                                onClick={() => setSelectedSize(option)} 
-                                className={`p-2.5 rounded-xl text-xs font-bold border transition-all ${
-                                  selectedSize === option ? 'border-gold bg-gold/10 text-gold' : 'border-slate-100 dark:border-slate-800 bg-transparent'
+                            {selectedProduct.sizeOptions.map((option) => (
+                              <button
+                                key={option}
+                                type="button"
+                                onClick={() => setSelectedSize(option)}
+                                className={`p-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                  selectedSize === option
+                                    ? 'border-emerald-500 bg-emerald-600/10 text-emerald-600 dark:text-white'
+                                    : 'border-slate-200 dark:border-white/10 text-neutral-600 dark:text-neutral-300'
                                 }`}
                               >
                                 {option}
@@ -1601,158 +1933,252 @@ export default function App() {
                             ))}
                           </div>
                           <div className="pt-2">
-                            <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">{lang === 'ar' ? 'رابط الملف:' : 'File Link:'}</label>
-                            <input type="text" value={downloadLink} onChange={(e) => setDownloadLink(e.target.value)} placeholder="https://halabtech.com/..." className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none" />
+                            <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                              {isAr ? 'رابط الملف:' : 'File Link:'}
+                            </label>
+                            <input
+                              type="text"
+                              value={downloadLink}
+                              onChange={(e) => setDownloadLink(e.target.value)}
+                              placeholder="https://halabtech.com/..."
+                              className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none"
+                            />
                           </div>
                         </div>
                       )}
 
-                      {/* Regular Quantity for credit/server */}
                       {!isProductFixedSingleOrder(selectedProduct) && selectedProduct.category !== 'rent' && (
                         <div>
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">{t.quantityLabel}</label>
-                          <input type="number" value={quantity} onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))} className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border focus:border-gold outline-none font-bold text-center" />
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                            {t.quantityLabel}
+                          </label>
+                          <input
+                            type="number"
+                            value={quantity}
+                            onChange={(e) => setQuantity(Math.max(1, parseInt(e.target.value) || 1))}
+                            className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 focus:border-emerald-500 outline-none font-mono font-semibold text-center tabular-nums"
+                          />
                         </div>
                       )}
 
-                      {/* Remote Credentials */}
                       {selectedProduct.category === 'rent' && (
                         <div className="space-y-3">
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block">{t.remoteMethod}</label>
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block">
+                            {t.remoteMethod}
+                          </label>
                           <div className="grid grid-cols-2 gap-2">
-                            <button onClick={() => setRemoteTool('ultra')} className={`py-3.5 rounded-xl font-black text-xs uppercase border ${remoteTool === 'ultra' ? 'border-gold bg-gold/5 text-gold' : 'border-slate-100 dark:border-slate-800'}`}>UltraViewer</button>
-                            <button onClick={() => setRemoteTool('anydesk')} className={`py-3.5 rounded-xl font-black text-xs uppercase border ${remoteTool === 'anydesk' ? 'border-rose-500 bg-rose-500/5 text-rose-500' : 'border-slate-100 dark:border-slate-800'}`}>AnyDesk</button>
+                            <button
+                              type="button"
+                              onClick={() => setRemoteTool('ultra')}
+                              className={`py-2.5 rounded-lg font-semibold text-xs border transition-colors cursor-pointer ${
+                                remoteTool === 'ultra'
+                                  ? 'border-emerald-500 bg-emerald-600/10 text-emerald-600 dark:text-white'
+                                  : 'border-slate-200 dark:border-white/10 text-neutral-600 dark:text-neutral-300'
+                              }`}
+                            >
+                              UltraViewer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRemoteTool('anydesk')}
+                              className={`py-2.5 rounded-lg font-semibold text-xs border transition-colors cursor-pointer ${
+                                remoteTool === 'anydesk'
+                                  ? 'border-emerald-500 bg-emerald-600/10 text-emerald-600 dark:text-white'
+                                  : 'border-slate-200 dark:border-white/10 text-neutral-600 dark:text-neutral-300'
+                              }`}
+                            >
+                              AnyDesk
+                            </button>
                           </div>
                           {remoteTool === 'ultra' ? (
                             <div className="grid grid-cols-2 gap-2">
-                              <input type="text" placeholder={t.ultraId} value={ultraId} onChange={(e) => setUltraId(e.target.value)} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" />
-                              <input type="text" placeholder={t.ultraPass} value={ultraPass} onChange={(e) => setUltraPass(e.target.value)} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" />
+                              <input
+                                type="text"
+                                placeholder={t.ultraId}
+                                value={ultraId}
+                                onChange={(e) => setUltraId(e.target.value)}
+                                className="p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
+                              />
+                              <input
+                                type="text"
+                                placeholder={t.ultraPass}
+                                value={ultraPass}
+                                onChange={(e) => setUltraPass(e.target.value)}
+                                className="p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
+                              />
                             </div>
                           ) : (
-                            <input type="text" placeholder={t.anyDeskId} value={anyDeskId} onChange={(e) => setAnyDeskId(e.target.value)} className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-rose-500 outline-none font-bold" />
+                            <input
+                              type="text"
+                              placeholder={t.anyDeskId}
+                              value={anyDeskId}
+                              onChange={(e) => setAnyDeskId(e.target.value)}
+                              className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
+                            />
                           )}
                         </div>
                       )}
 
-                      {/* SN (Serial Number) optional */}
                       {selectedProduct.requiresSN && (
                         <div>
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">{t.snLabel}</label>
-                          <input type="text" placeholder="Serial Number (SN)" value={sn} onChange={(e) => setSn(e.target.value)} className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" />
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                            {t.snLabel}
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Serial Number (SN)"
+                            value={sn}
+                            onChange={(e) => setSn(e.target.value)}
+                            className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
+                          />
                         </div>
                       )}
 
-                      {/* Username Field */}
                       {selectedProduct.requiresUsername && (
                         <div>
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">
-                            {lang === 'ar' ? 'اسم المستخدم (Enter Username)' : 'Enter Username'}
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                            {isAr ? 'اسم المستخدم (Enter Username)' : 'Enter Username'}
                           </label>
-                          <input 
-                            type="text" 
-                            value={username} 
-                            onChange={(e) => setUsername(e.target.value)} 
-                            placeholder="Username" 
-                            className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" 
+                          <input
+                            type="text"
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            placeholder="Username"
+                            className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
                           />
                         </div>
                       )}
 
-                      {/* Email Field */}
                       {(selectedProduct.requiresEmail || selectedProduct.category === 'credit') && (
                         <div>
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">
-                            {lang === 'ar' ? 'البريد الإلكتروني (Enter Email)' : 'Enter Email'}
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                            {isAr ? 'البريد الإلكتروني (Enter Email)' : 'Enter Email'}
                           </label>
-                          <input 
-                            type="email" 
-                            value={email} 
-                            onChange={(e) => setEmail(e.target.value)} 
-                            placeholder="Enter Email" 
-                            className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" 
+                          <input
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="Enter Email"
+                            className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
                           />
                         </div>
                       )}
 
-                      {/* WhatsApp / Phone field */}
                       {selectedProduct.category === 'server' && (
                         <div>
-                          <label className="text-xs font-black text-slate-400 uppercase tracking-wider block mb-1">
-                            {t.whatsappNumberLabel} {selectedProduct.requiresEmail && <span className="text-slate-400 font-normal">({lang === 'ar' ? 'اختياري للتواصل' : 'Optional'})</span>}
+                          <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                            {t.whatsappNumberLabel}{' '}
+                            {selectedProduct.requiresEmail && (
+                              <span className="opacity-70">({isAr ? 'اختياري' : 'Optional'})</span>
+                            )}
                           </label>
-                          <input 
-                            type="text" 
-                            value={whatsappNumber} 
-                            onChange={(e) => setWhatsappNumber(e.target.value)} 
-                            placeholder="01xxxxxxxxx" 
-                            className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border text-xs focus:border-gold outline-none font-bold" 
+                          <input
+                            type="text"
+                            value={whatsappNumber}
+                            onChange={(e) => setWhatsappNumber(e.target.value)}
+                            placeholder="01xxxxxxxxx"
+                            className="w-full p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 text-xs focus:border-emerald-500 outline-none font-mono"
                           />
                         </div>
                       )}
                     </div>
 
-                    {/* Step 3: Payment Type selector */}
+                    {/* Step 3: Payment */}
                     <div className="space-y-3">
-                      <label className="text-xs font-black text-slate-400 uppercase tracking-wider block">{t.paymentMethod}</label>
+                      <label className="text-xs font-medium text-neutral-500 dark:text-neutral-400 block">
+                        {t.paymentMethod}
+                      </label>
                       <div className="grid grid-cols-3 gap-2">
-                        {(['vodafone', 'instapay', 'binance'] as const).map(pt => (
-                          <button key={pt} onClick={() => setPaymentType(pt)} className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 transition-all ${paymentType === pt ? 'border-gold bg-gold/5 text-gold' : 'border-slate-100 dark:border-slate-800/60 bg-transparent'}`}>
-                            <span className="text-[10px] font-black uppercase tracking-wider truncate block w-full text-center">
-                              {pt === 'vodafone' ? (lang === 'ar' ? 'فودافون كاش' : 'Vodafone') : pt === 'instapay' ? 'InstaPay' : 'Binance'}
-                            </span>
+                        {(['vodafone', 'instapay', 'binance'] as const).map((pt) => (
+                          <button
+                            key={pt}
+                            type="button"
+                            onClick={() => setPaymentType(pt)}
+                            className={`p-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                              paymentType === pt
+                                ? 'border-emerald-500 bg-emerald-600/10 text-emerald-600 dark:text-white'
+                                : 'border-slate-200 dark:border-white/10 text-neutral-600 dark:text-neutral-300'
+                            }`}
+                          >
+                            {pt === 'vodafone' ? (isAr ? 'فودافون' : 'Vodafone') : pt === 'instapay' ? 'InstaPay' : 'Binance'}
                           </button>
                         ))}
                       </div>
 
-                      {/* Dynamic instructions based on selection */}
-                      <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl text-xs space-y-3">
+                      <div className="p-4 bg-slate-50 dark:bg-[#0F1115] rounded-xl border border-slate-200 dark:border-white/10 text-xs space-y-3">
                         {paymentType === 'vodafone' && (
-                          <div className="text-center space-y-2">
-                            <p className="font-bold text-slate-400">{t.vodafoneNumberLabel}</p>
-                            <span className="text-xl font-mono font-black text-gold block">{VODAFONE_NUMBER}</span>
-                            <button onClick={() => handleCopy(VODAFONE_NUMBER, 'cp_v')} className="px-3 py-1 bg-white dark:bg-[#060B18] border rounded font-bold text-[10px]">{copyStatus === 'cp_v' ? t.copied : t.copy}</button>
-                            <p className="text-[10px] text-slate-400 leading-tight">{t.instructionVodafone}</p>
+                          <div className="text-center space-y-1.5">
+                            <p className="text-neutral-500 dark:text-neutral-400">{t.vodafoneNumberLabel}</p>
+                            <span className="text-xl font-mono font-semibold tabular-nums text-emerald-600 dark:text-white block">
+                              {VODAFONE_NUMBER}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(VODAFONE_NUMBER, 'cp_v')}
+                              className="px-3 py-1 bg-white dark:bg-[#1E222B] border border-slate-200 dark:border-white/10 rounded-md font-semibold text-xs cursor-pointer"
+                            >
+                              {copyStatus === 'cp_v' ? t.copied : t.copy}
+                            </button>
+                            <p className="text-[11px] text-neutral-500">{t.instructionVodafone}</p>
                           </div>
                         )}
                         {paymentType === 'instapay' && (
-                          <div className="text-center space-y-2">
-                            <p className="font-bold text-slate-400">InstaPay Address / Number</p>
-                            <span className="text-xl font-mono font-black text-gold block">{INSTAPAY_NUMBER}</span>
-                            <button onClick={() => handleCopy(INSTAPAY_NUMBER, 'cp_i')} className="px-3 py-1 bg-white dark:bg-[#060B18] border rounded font-bold text-[10px]">{copyStatus === 'cp_i' ? t.copied : t.copy}</button>
-                            <p className="text-[10px] text-slate-400 leading-tight">{t.instructionInstapay}</p>
+                          <div className="text-center space-y-1.5">
+                            <p className="text-neutral-500 dark:text-neutral-400">InstaPay Address / Number</p>
+                            <span className="text-xl font-mono font-semibold tabular-nums text-emerald-600 dark:text-white block">
+                              {INSTAPAY_NUMBER}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(INSTAPAY_NUMBER, 'cp_i')}
+                              className="px-3 py-1 bg-white dark:bg-[#1E222B] border border-slate-200 dark:border-white/10 rounded-md font-semibold text-xs cursor-pointer"
+                            >
+                              {copyStatus === 'cp_i' ? t.copied : t.copy}
+                            </button>
+                            <p className="text-[11px] text-neutral-500">{t.instructionInstapay}</p>
                           </div>
                         )}
                         {paymentType === 'binance' && (
-                          <div className="text-center space-y-2">
-                            <p className="font-bold text-slate-400">{t.binanceIdLabel}</p>
-                            <span className="text-xl font-mono font-black text-gold block">{BINANCE_ID}</span>
-                            <button onClick={() => handleCopy(BINANCE_ID, 'cp_b')} className="px-3 py-1 bg-white dark:bg-[#060B18] border rounded font-bold text-[10px]">{copyStatus === 'cp_b' ? t.copied : t.copy}</button>
-                            <p className="text-[10px] text-slate-400 leading-tight">{t.instructionBinance}</p>
+                          <div className="text-center space-y-1.5">
+                            <p className="text-neutral-500 dark:text-neutral-400">{t.binanceIdLabel}</p>
+                            <span className="text-xl font-mono font-semibold tabular-nums text-emerald-600 dark:text-white block">
+                              {BINANCE_ID}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(BINANCE_ID, 'cp_b')}
+                              className="px-3 py-1 bg-white dark:bg-[#1E222B] border border-slate-200 dark:border-white/10 rounded-md font-semibold text-xs cursor-pointer"
+                            >
+                              {copyStatus === 'cp_b' ? t.copied : t.copy}
+                            </button>
+                            <p className="text-[11px] text-neutral-500">{t.instructionBinance}</p>
                           </div>
                         )}
 
-                        <input 
+                        <input
                           type="text"
                           value={paymentType === 'binance' ? binanceTx : senderPhone}
-                          onChange={(e) => paymentType === 'binance' ? setBinanceTx(e.target.value) : setSenderPhone(e.target.value)}
+                          onChange={(e) =>
+                            paymentType === 'binance' ? setBinanceTx(e.target.value) : setSenderPhone(e.target.value)
+                          }
                           placeholder={paymentType === 'binance' ? t.binanceTxPlaceholder : t.senderPhonePlaceholder}
-                          className="w-full p-3.5 bg-white dark:bg-[#060B18] border rounded-xl text-xs font-bold outline-none text-center"
+                          className="w-full p-3 bg-white dark:bg-[#1E222B] border border-slate-200 dark:border-white/10 rounded-lg text-xs font-mono outline-none text-center focus:border-emerald-500"
                         />
                       </div>
                     </div>
 
-                    {/* Submit Button */}
-                    <button 
-                      onClick={handleFinalOrder} 
-                      disabled={!isFormValid()} 
-                      className={`w-full py-5 rounded-2xl font-black text-sm uppercase flex items-center justify-center gap-2 ${
-                        isFormValid() 
-                          ? 'bg-gold text-[#060B18] shadow-md hover:bg-[#D4B06A]' 
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                    <button
+                      type="button"
+                      onClick={handleFinalOrder}
+                      disabled={!isFormValid()}
+                      className={`w-full py-3.5 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 transition-colors ${
+                        isFormValid()
+                          ? 'bg-neutral-950 dark:bg-emerald-600 text-white dark:text-slate-950 hover:bg-neutral-800 dark:hover:bg-emerald-400 cursor-pointer'
+                          : 'bg-slate-200/70 dark:bg-white/[0.06] text-neutral-400 dark:text-neutral-600 cursor-not-allowed'
                       }`}
                     >
                       <span>{t.confirmOrder}</span>
-                      <ChevronRight size={18} />
+                      <SubmitArrow size={17} />
                     </button>
                   </div>
                 )}
@@ -1765,102 +2191,160 @@ export default function App() {
       {/* ADMIN POPUP: ADD / EDIT PRODUCT */}
       <AnimatePresence>
         {(isAddingProduct || editingProduct) && (
-          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white dark:bg-[#0D1425] rounded-3xl w-full max-w-md overflow-hidden shadow-2xl border border-slate-100 dark:border-slate-800"
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-white dark:bg-[#171A21] rounded-2xl w-full max-w-md overflow-hidden shadow-2xl border border-slate-200 dark:border-white/10"
             >
-              <div className="p-5 border-b border-slate-100 dark:border-slate-800/80 flex justify-between items-center bg-white dark:bg-[#0D1425]">
-                <h3 className="font-black text-slate-900 dark:text-white text-base font-display uppercase">
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-white/10 flex justify-between items-center">
+                <h3 className=" font-semibold text-neutral-950 dark:text-neutral-50 text-base">
                   {editingProduct ? t.adminEditProduct : t.adminAddProduct}
                 </h3>
-                <button 
-                  onClick={() => { setIsAddingProduct(false); setEditingProduct(null); }}
-                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingProduct(false);
+                    setEditingProduct(null);
+                  }}
+                  className="p-1.5 hover:bg-neutral-100 dark:hover:bg-white/10 rounded-lg cursor-pointer"
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleSaveProductForm} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar text-xs">
-                {/* Name Ar */}
+              <form onSubmit={handleSaveProductForm} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-xs">
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">{t.adminProductNameAr} *</label>
-                  <input type="text" required value={formNameAr} onChange={(e) => setFormNameAr(e.target.value)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold" />
+                  <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                    {t.adminProductNameAr} *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formNameAr}
+                    onChange={(e) => setFormNameAr(e.target.value)}
+                    className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                  />
                 </div>
 
-                {/* Name En */}
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">{t.adminProductNameEn}</label>
-                  <input type="text" value={formNameEn} onChange={(e) => setFormNameEn(e.target.value)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold" />
+                  <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                    {t.adminProductNameEn}
+                  </label>
+                  <input
+                    type="text"
+                    value={formNameEn}
+                    onChange={(e) => setFormNameEn(e.target.value)}
+                    className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                  />
                 </div>
 
-                {/* Price and Duration */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 font-bold mb-1">{t.adminProductPrice} *</label>
-                    <input type="number" step="0.01" required value={formPrice} onChange={(e) => setFormPrice(Number(e.target.value) || 0)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold" />
+                    <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                      {t.adminProductPrice} *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required
+                      value={formPrice}
+                      onChange={(e) => setFormPrice(Number(e.target.value) || 0)}
+                      className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg font-mono outline-none focus:border-emerald-500"
+                    />
                   </div>
                   <div>
-                    <label className="block text-slate-400 font-bold mb-1">{t.adminProductDuration}</label>
-                    <input type="text" value={formDuration} onChange={(e) => setFormDuration(e.target.value)} placeholder="6 hours" className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold" />
+                    <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                      {t.adminProductDuration}
+                    </label>
+                    <input
+                      type="text"
+                      value={formDuration}
+                      onChange={(e) => setFormDuration(e.target.value)}
+                      placeholder="6 hours"
+                      className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                    />
                   </div>
                 </div>
 
-                {/* Image Link */}
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">{t.adminProductImage} *</label>
-                  <input type="text" required value={formImage} onChange={(e) => setFormImage(e.target.value)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold" />
+                  <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                    {t.adminProductImage} *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formImage}
+                    onChange={(e) => setFormImage(e.target.value)}
+                    className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                  />
                 </div>
 
-                {/* Category selector */}
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">{t.adminProductCategory}</label>
-                  <select value={formCategory} onChange={(e) => setFormCategory(e.target.value as any)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold outline-none text-slate-800 dark:text-slate-200">
+                  <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                    {t.adminProductCategory}
+                  </label>
+                  <select
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value as any)}
+                    className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                  >
                     <option value="rent">{t.rentalsTab}</option>
                     <option value="credit">{t.creditsTab}</option>
                     <option value="server">{t.serverTab}</option>
                   </select>
                 </div>
 
-                {/* Tooltip Description */}
                 <div>
-                  <label className="block text-slate-400 font-bold mb-1">Tooltip / Description</label>
-                  <textarea value={formTooltip} onChange={(e) => setFormTooltip(e.target.value)} className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold h-16 resize-none" />
+                  <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                    Tooltip / Description
+                  </label>
+                  <textarea
+                    value={formTooltip}
+                    onChange={(e) => setFormTooltip(e.target.value)}
+                    className="w-full p-3 bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10 rounded-lg h-16 resize-none outline-none focus:border-emerald-500"
+                  />
                 </div>
 
-                {/* Toggles */}
-                <div className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  <span className="font-bold text-slate-400">{t.adminProductAvailable}</span>
-                  <input type="checkbox" checked={formIsAvailable} onChange={(e) => setFormIsAvailable(e.target.checked)} className="w-4 h-4 text-gold" />
+                <div className="space-y-2">
+                  {[
+                    { label: t.adminProductAvailable, checked: formIsAvailable, onChange: setFormIsAvailable },
+                    { label: 'Requires SN (Serial Number)', checked: formRequiresSN, onChange: setFormRequiresSN },
+                    { label: isAr ? 'طلب اسم المستخدم (Username)' : 'Requires Username', checked: formRequiresUsername, onChange: setFormRequiresUsername },
+                    { label: isAr ? 'طلب البريد الإلكتروني (Email)' : 'Requires Email', checked: formRequiresEmail, onChange: setFormRequiresEmail },
+                    { label: isAr ? 'إخفاء حقل الكمية (طلب فردي ثابت)' : 'Hide Quantity Field (Fixed Single Order)', checked: formHideQuantity, onChange: setFormHideQuantity },
+                  ].map((toggle) => (
+                    <label
+                      key={toggle.label}
+                      className="flex justify-between items-center p-3 bg-slate-50 dark:bg-[#0F1115] rounded-lg border border-slate-200 dark:border-white/10 cursor-pointer"
+                    >
+                      <span className="font-medium text-neutral-600 dark:text-neutral-300">{toggle.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={toggle.checked}
+                        onChange={(e) => toggle.onChange(e.target.checked)}
+                        className="w-4 h-4 accent-[#C9A45C]"
+                      />
+                    </label>
+                  ))}
                 </div>
 
-                <div className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  <span className="font-bold text-slate-400">Requires SN (Serial Number)</span>
-                  <input type="checkbox" checked={formRequiresSN} onChange={(e) => setFormRequiresSN(e.target.checked)} className="w-4 h-4 text-gold" />
-                </div>
-
-                <div className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  <span className="font-bold text-slate-400">{lang === 'ar' ? 'طلب اسم المستخدم (Username)' : 'Requires Username'}</span>
-                  <input type="checkbox" checked={formRequiresUsername} onChange={(e) => setFormRequiresUsername(e.target.checked)} className="w-4 h-4 text-gold" />
-                </div>
-
-                <div className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  <span className="font-bold text-slate-400">{lang === 'ar' ? 'طلب البريد الإلكتروني (Email)' : 'Requires Email'}</span>
-                  <input type="checkbox" checked={formRequiresEmail} onChange={(e) => setFormRequiresEmail(e.target.checked)} className="w-4 h-4 text-gold" />
-                </div>
-
-                <div className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-                  <span className="font-bold text-slate-400">{lang === 'ar' ? 'إخفاء حقل الكمية (طلب فردي ثابت)' : 'Hide Quantity Field (Fixed Single Order)'}</span>
-                  <input type="checkbox" checked={formHideQuantity} onChange={(e) => setFormHideQuantity(e.target.checked)} className="w-4 h-4 text-gold" />
-                </div>
-
-                {/* Form Buttons */}
                 <div className="flex gap-2 pt-2">
-                  <button type="button" onClick={() => { setIsAddingProduct(false); setEditingProduct(null); }} className="flex-1 py-3.5 bg-slate-100 dark:bg-slate-800 text-slate-500 rounded-xl font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddingProduct(false);
+                      setEditingProduct(null);
+                    }}
+                    className="flex-1 py-3 bg-slate-200/70 dark:bg-white/[0.06] text-neutral-700 dark:text-neutral-200 rounded-lg font-semibold cursor-pointer"
+                  >
                     {t.adminCancelButton}
                   </button>
-                  <button type="submit" className="flex-1 py-3.5 bg-gold text-[#060B18] rounded-xl font-black">
+                  <button
+                    type="submit"
+                    className="flex-1 py-3 bg-neutral-950 dark:bg-emerald-600 text-white dark:text-slate-950 rounded-lg font-semibold cursor-pointer"
+                  >
                     {t.adminSaveButton}
                   </button>
                 </div>

@@ -1313,7 +1313,7 @@ export default function App() {
               </a>
 
               <a
-                href="https://www.facebook.com/walid.salah.359716/about"
+                href="https://www.facebook.com/Walidsalah0100"
                 target="_blank"
                 rel="noreferrer"
                 className="group p-6 bg-white dark:bg-[#171A21] rounded-xl border border-slate-200 dark:border-white/10 hover:border-emerald-500 transition-all hover:-translate-y-0.5 space-y-4"

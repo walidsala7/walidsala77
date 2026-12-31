@@ -13,6 +13,9 @@ export default defineConfig(({mode}) => {
       react(), 
       VitePWA({
         registerType: 'autoUpdate',
+        workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        },
         manifest: {
           name: 'Walid Sala7 - Software Tools',
           short_name: 'Walid Sala7',

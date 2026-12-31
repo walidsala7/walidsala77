@@ -11,7 +11,7 @@ import {
   query,
   orderBy
 } from "firebase/firestore";
-import { Product, Order } from "./types";
+import { Product, Order, GsmApiSettings } from "./types";
 import { DFT_PRO_IMAGE, UNLOCK_TOOL_IMAGE, TSM_TOOL_IMAGE, CF_TOOLS_IMAGE } from "./constants";
 
 const firebaseConfig = {
@@ -56,6 +56,7 @@ function sanitizeData<T>(obj: T): T {
 // Collection references
 const productsCollection = collection(db, "products");
 const ordersCollection = collection(db, "orders");
+const settingsCollection = collection(db, "settings");
 
 // ---------------- PRODUCTS OPERATIONS ----------------
 
@@ -192,4 +193,44 @@ export async function saveOrderToDb(order: Order) {
 export async function updateOrderStatusInDb(orderId: number, status: Order["status"]) {
   const docRef = doc(ordersCollection, orderId.toString());
   await setDoc(docRef, { status }, { merge: true });
+}
+
+// Update order GSM API tracking fields
+export async function updateOrderApiFieldsInDb(orderId: number, fields: Partial<Pick<Order, "apiProvider" | "apiServiceId" | "apiReferenceId" | "apiStatus" | "apiReply">>) {
+  const docRef = doc(ordersCollection, orderId.toString());
+  await setDoc(docRef, sanitizeData(fields), { merge: true });
+}
+
+// ---------------- GSM API SETTINGS ----------------
+
+export const DEFAULT_GSM_SETTINGS: GsmApiSettings = {
+  enabled: true,
+  apiUrl: "https://gsmmanager.com/public/api/index.php",
+  markupPercent: 20,
+  markupFixedUsd: 0,
+  autoSubmitOnAccept: false,
+  defaultCategory: "server",
+};
+
+export function subscribeToGsmSettings(callback: (settings: GsmApiSettings) => void) {
+  const docRef = doc(settingsCollection, "gsmApi");
+  return onSnapshot(
+    docRef,
+    (snapshot) => {
+      if (snapshot.exists()) {
+        callback({ ...DEFAULT_GSM_SETTINGS, ...(snapshot.data() as Partial<GsmApiSettings>) });
+      } else {
+        callback(DEFAULT_GSM_SETTINGS);
+      }
+    },
+    (error) => {
+      console.error("Error listening to GSM API settings:", error);
+      callback(DEFAULT_GSM_SETTINGS);
+    }
+  );
+}
+
+export async function saveGsmSettingsToDb(settings: GsmApiSettings) {
+  const docRef = doc(settingsCollection, "gsmApi");
+  await setDoc(docRef, sanitizeData({ ...settings, updatedAt: Date.now() }), { merge: true });
 }

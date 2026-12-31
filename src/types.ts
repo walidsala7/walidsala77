@@ -18,6 +18,11 @@ export interface Product {
   isAvailable?: boolean;
   sortOrder?: number;
   hideQuantity?: boolean;
+  apiProvider?: 'gsmmanager';
+  apiServiceId?: string;
+  apiServiceType?: 'IMEI' | 'SERVER' | 'REMOTE';
+  apiCostUsd?: number;
+  apiGroupName?: string;
 }
 
 export interface Order {
@@ -41,6 +46,36 @@ export interface Order {
     anyDeskId?: string;
     size?: string;
   };
+  apiProvider?: 'gsmmanager';
+  apiServiceId?: string;
+  apiReferenceId?: string;
+  apiStatus?: string;
+  apiReply?: string;
+}
+
+export interface GsmApiSettings {
+  enabled: boolean;
+  apiUrl: string;
+  markupPercent: number;
+  markupFixedUsd: number;
+  autoSubmitOnAccept: boolean;
+  defaultCategory: Product['category'];
+  updatedAt?: number;
+}
+
+export interface GsmServiceItem {
+  serviceId: string;
+  groupName: string;
+  name: string;
+  priceUsd: number;
+  time: string;
+  serviceType: 'IMEI' | 'SERVER' | 'REMOTE';
+  minQnt: number;
+  maxQnt: number;
+  requiresSN: boolean;
+  requiresUsername: boolean;
+  requiresEmail: boolean;
+  info: string;
 }
 
 export type Language = 'ar' | 'en';

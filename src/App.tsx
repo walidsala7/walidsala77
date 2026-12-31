@@ -9,7 +9,7 @@ import {
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, EXCHANGE_RATE, CASH_FEE_EGP, VODAFONE_NUMBER, 
   BINANCE_ID, INSTAPAY_NUMBER, WHATSAPP_LINK, productsData, translations 
 } from './constants';
-import { Product, Language, Currency, OrderStatus, RemoteTool, PaymentType, Order } from './types';
+import { Product, Language, Currency, OrderStatus, RemoteTool, PaymentType, Order, GsmApiSettings, GsmServiceItem } from './types';
 import {
   seedProductsIfEmpty,
   subscribeToProducts,
@@ -19,9 +19,14 @@ import {
   deleteProductFromDb,
   saveOrderToDb,
   updateOrderStatusInDb,
+  updateOrderApiFieldsInDb,
+  DEFAULT_GSM_SETTINGS,
+  subscribeToGsmSettings,
+  saveGsmSettingsToDb,
   TOOL_PERMANENT_IMAGES
 } from './firebase';
 import { ProductCard } from './components/ProductCard';
+import { GsmApiPanel } from './components/GsmApiPanel';
 
 type StoreCategoryFilter = Product['category'];
 
@@ -67,9 +72,14 @@ export default function App() {
   const [timer, setTimer] = useState(300);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [orderStatus, setOrderStatus] = useState<OrderStatus>("pending");
-  const [lastUpdateId, setLastUpdateId] = useState(0);
   const lastUpdateIdRef = useRef(0);
+  const orderIdRef = useRef<number | null>(null);
+  const tabIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    orderIdRef.current = orderId;
+  }, [orderId]);
 
   // Checkout form fields
   const [remoteTool, setRemoteTool] = useState<RemoteTool>("ultra");
@@ -87,14 +97,21 @@ export default function App() {
   const [downloadLink, setDownloadLink] = useState("");
   const [sn, setSn] = useState("");
 
-  // Admin section state
+  // Admin section state (session token held strictly in memory)
   const [isAdminTabVisible, setIsAdminTabVisible] = useState(() => sessionStorage.getItem('ws_admin_tab_visible') === 'true');
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(() => sessionStorage.getItem('ws_admin_logged') === 'true');
+  const [adminToken, setAdminToken] = useState("");
+  const isAdminLoggedIn = Boolean(adminToken);
+  const [adminNeedsSetup, setAdminNeedsSetup] = useState(false);
+  const [adminLoginError, setAdminLoginError] = useState("");
+  const [adminAuthBusy, setAdminAuthBusy] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
-  const [adminTab, setAdminTab] = useState<'tools' | 'orders'>('tools');
+  const [adminTab, setAdminTab] = useState<'tools' | 'orders' | 'api'>('tools');
   const [isAddingProduct, setIsAddingProduct] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [gsmSettings, setGsmSettings] = useState<GsmApiSettings>(DEFAULT_GSM_SETTINGS);
+  const [apiOrderBusyId, setApiOrderBusyId] = useState<number | null>(null);
+  const [apiOrderMsg, setApiOrderMsg] = useState<{ id: number; text: string; isError?: boolean } | null>(null);
 
   // Form states for creating/editing product
   const [formNameAr, setFormNameAr] = useState("");
@@ -109,6 +126,8 @@ export default function App() {
   const [formRequiresEmail, setFormRequiresEmail] = useState(false);
   const [formHideQuantity, setFormHideQuantity] = useState(false);
   const [formTooltip, setFormTooltip] = useState("");
+  const [formApiServiceId, setFormApiServiceId] = useState("");
+  const [formApiServiceType, setFormApiServiceType] = useState<'IMEI' | 'SERVER' | 'REMOTE'>('SERVER');
 
   const t = translations[lang as keyof typeof translations];
 
@@ -145,11 +164,30 @@ export default function App() {
       setOrders(realtimeOrders);
     });
 
+    // Real-time listener for non-secret GSM API settings
+    const unsubscribeGsmSettings = subscribeToGsmSettings((nextSettings) => {
+      setGsmSettings(nextSettings);
+    });
+
     return () => {
       unsubscribeProducts();
       unsubscribeOrders();
+      unsubscribeGsmSettings();
     };
   }, []);
+
+  // Check whether server admin password needs initial setup
+  useEffect(() => {
+    if (activeTab !== 'admin' || isAdminLoggedIn) return;
+    fetch('/api/admin/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.ok) {
+          setAdminNeedsSetup(Boolean(data.needsFirstTimeSetup));
+        }
+      })
+      .catch(() => {});
+  }, [activeTab, isAdminLoggedIn]);
 
   // Send a visitor notification to Telegram once per session
   useEffect(() => {
@@ -256,129 +294,240 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Telebot updates polling - only when waiting for this session's order
+  const hasActivePendingOrder =
+    (orderSuccess && orderStatus === "pending" && !!orderId) ||
+    orders.some((o) => o.status === "pending");
+
+  const isWaitingForMyModalOrder = orderSuccess && orderStatus === "pending" && !!orderId;
+
+  // Telegram updates polling - active whenever ANY order is pending (not killed by closing modal or timer)
   useEffect(() => {
-    let pollInterval: NodeJS.Timeout;
-    const isWaitingForMyOrder = orderSuccess && orderStatus === "pending" && !!orderId;
-    if (isWaitingForMyOrder) {
-      let isFetching = false;
-      const pollUpdates = async () => {
-        if (isFetching) return;
-        isFetching = true;
+    if (!hasActivePendingOrder) return;
+
+    let isCancelled = false;
+    let isFetching = false;
+    const pollDelay = isWaitingForMyModalOrder ? 2000 : 3500;
+    const LOCK_KEY = 'ws_tg_poll_lock';
+
+    const updateOrderStatusWithRetry = async (numericId: number, status: OrderStatus): Promise<boolean> => {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const currentOffset = lastUpdateIdRef.current ? lastUpdateIdRef.current + 1 : 0;
-          const res = await fetch(
-            `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${currentOffset}&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`
-          );
-          if (res.status === 429) {
+          await updateOrderStatusInDb(numericId, status);
+          return true;
+        } catch (err) {
+          console.error(`Error updating order #${numericId} status (attempt ${attempt + 1}):`, err);
+          await new Promise((r) => setTimeout(r, 600));
+        }
+      }
+      return false;
+    };
+
+    const parseOrderActionFromUpdate = (update: any): { action: 'accept' | 'reject' | ''; id: string } => {
+      if (update.callback_query && update.callback_query.data) {
+        const raw = String(update.callback_query.data).trim();
+        const match = raw.match(/^(accept|reject)_(\d+)$/i);
+        if (match) {
+          return {
+            action: match[1].toLowerCase() as 'accept' | 'reject',
+            id: match[2],
+          };
+        }
+        return { action: '', id: '' };
+      }
+
+      const msg = update.message || update.channel_post;
+      const msgText = msg?.text;
+      if (!msgText) return { action: '', id: '' };
+
+      const trimmed = String(msgText).trim();
+
+      // Format: accept_123456 or reject_123456
+      const underscoreMatch = trimmed.match(/^(accept|reject)_(\d+)/i);
+      if (underscoreMatch) {
+        return {
+          action: underscoreMatch[1].toLowerCase() as 'accept' | 'reject',
+          id: underscoreMatch[2],
+        };
+      }
+
+      // Format: "accept 123456", "قبول 123456", "reject 123456", "رفض 123456"
+      const spacedMatch = trimmed.match(/^(accept|reject|قبول|رفض)\s+#?(\d+)/i);
+      if (spacedMatch) {
+        const verb = spacedMatch[1].toLowerCase();
+        return {
+          action: verb === 'accept' || verb === 'قبول' ? 'accept' : 'reject',
+          id: spacedMatch[2],
+        };
+      }
+
+      // Format: direct reply to an order message with "accept" / "قبول" / "تم" / "reject" / "رفض"
+      const replyText = msg?.reply_to_message?.text;
+      if (replyText) {
+        const replyOrderMatch = String(replyText).match(/(?:Order ID:\s*|#)(\d{6,})/i);
+        if (replyOrderMatch) {
+          const lower = trimmed.toLowerCase();
+          if (['accept', 'ok', 'yes', 'قبول', 'تم', 'موافق'].includes(lower)) {
+            return { action: 'accept', id: replyOrderMatch[1] };
+          }
+          if (['reject', 'no', 'رفض', 'مرفوض', 'الغاء', 'إلغاء'].includes(lower)) {
+            return { action: 'reject', id: replyOrderMatch[1] };
+          }
+        }
+      }
+
+      return { action: '', id: '' };
+    };
+
+    const pollUpdates = async () => {
+      if (isCancelled || isFetching) return;
+
+      // Cross-tab lease on the same browser to avoid duplicate concurrent getUpdates calls
+      try {
+        const now = Date.now();
+        const lockRaw = localStorage.getItem(LOCK_KEY);
+        if (lockRaw) {
+          const lock = JSON.parse(lockRaw);
+          if (lock.tabId !== tabIdRef.current && now - lock.ts < pollDelay + 1500) {
             return;
           }
-          const data = await res.json();
-          if (data && data.ok && Array.isArray(data.result) && data.result.length > 0) {
-            let maxUpdateId = lastUpdateIdRef.current;
+        }
+        localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId: tabIdRef.current, ts: now }));
+      } catch {}
 
-            for (const update of data.result) {
-              maxUpdateId = Math.max(maxUpdateId, update.update_id);
-              
-              let action = '';
-              let id = '';
+      isFetching = true;
+      try {
+        const currentOffset = lastUpdateIdRef.current ? lastUpdateIdRef.current + 1 : 0;
+        const res = await fetch(
+          `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${currentOffset}&timeout=0&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D`,
+          { cache: 'no-store' }
+        );
 
-              if (update.callback_query && update.callback_query.data) {
-                const parts = update.callback_query.data.split('_');
-                action = parts[0]?.toLowerCase() || '';
-                id = parts[1] || '';
+        if (res.status === 429 || res.status === 409) {
+          return;
+        }
 
-                // Acknowledge callback immediately in Telegram UI
-                fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+        const data = await res.json();
+        if (!data || !data.ok || !Array.isArray(data.result) || data.result.length === 0) {
+          return;
+        }
+
+        let maxAckUpdateId = lastUpdateIdRef.current;
+
+        for (const update of data.result) {
+          if (isCancelled) break;
+
+          const updateId = Number(update.update_id);
+          const fromChatId =
+            update.callback_query?.from?.id ??
+            update.callback_query?.message?.chat?.id ??
+            update.message?.chat?.id ??
+            update.channel_post?.chat?.id;
+
+          // Ignore commands/clicks from unauthorized chats
+          if (fromChatId !== undefined && String(fromChatId) !== String(TELEGRAM_CHAT_ID)) {
+            maxAckUpdateId = Math.max(maxAckUpdateId, updateId);
+            continue;
+          }
+
+          const { action, id } = parseOrderActionFromUpdate(update);
+
+          if (action && id) {
+            const numericId = Number(id);
+            const nextStatus: OrderStatus = action === 'accept' ? 'accepted' : 'rejected';
+
+            // 1. Save to Firestore FIRST before acknowledging Telegram update
+            const saved = await updateOrderStatusWithRetry(numericId, nextStatus);
+
+            // 2. Update local UI immediately if saved (or if it's this session's active order)
+            if (saved) {
+              setOrders((prev) =>
+                prev.map((o) => (o.id === numericId ? { ...o, status: nextStatus } : o))
+              );
+              if (orderIdRef.current && String(orderIdRef.current) === String(numericId)) {
+                setOrderStatus(nextStatus);
+              }
+              maxAckUpdateId = Math.max(maxAckUpdateId, updateId);
+            }
+
+            // 3. Respond cleanly to Telegram inline button press
+            if (update.callback_query) {
+              const callbackText = saved
+                ? action === 'accept'
+                  ? 'تم قبول الطلب وإبلاغ العميل ✅'
+                  : 'تم رفض الطلب وإبلاغ العميل ❌'
+                : 'حدث خطأ أثناء تحديث الحالة، يرجى الضغط مرة أخرى ⚠️';
+
+              try {
+                await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     callback_query_id: update.callback_query.id,
-                    text: action === 'accept' ? 'تم قبول وتأكيد الطلب بنجاح ✅' : 'تم رفض الطلب ❌'
-                  })
-                }).catch(() => {});
+                    text: callbackText,
+                    show_alert: !saved,
+                  }),
+                });
+              } catch {}
 
-                // Update Telegram message inline to remove buttons and show confirmation tag
-                if (update.callback_query.message) {
-                  const origText = update.callback_query.message.text || '';
-                  const statusNote = action === 'accept' ? '\n\n✅ [تم القبول وتأكيد الطلب للعميل]' : '\n\n❌ [تم الرفض]';
-                  fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      chat_id: update.callback_query.message.chat.id,
-                      message_id: update.callback_query.message.message_id,
-                      text: origText + statusNote,
-                      reply_markup: { inline_keyboard: [] }
-                    })
-                  }).catch(() => {});
+              if (saved && update.callback_query.message) {
+                const origText = update.callback_query.message.text || '';
+                if (!origText.includes('[تم القبول') && !origText.includes('[تم الرفض')) {
+                  const statusNote =
+                    action === 'accept'
+                      ? '\n\n✅ [تم القبول وتأكيد الطلب للعميل]'
+                      : '\n\n❌ [تم الرفض وإبلاغ العميل]';
+                  const updatedText = (origText + statusNote).slice(0, 4000);
+                  try {
+                    await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        chat_id: update.callback_query.message.chat.id,
+                        message_id: update.callback_query.message.message_id,
+                        text: updatedText,
+                        reply_markup: { inline_keyboard: [] },
+                      }),
+                    });
+                  } catch {}
                 }
-              } else {
-                const msgText = update.message?.text || update.channel_post?.text;
-                if (msgText) {
-                  const trimmed = msgText.trim();
-                  // Support format: accept_123456 or reject_123456
-                  if (trimmed.includes('_')) {
-                    const parts = trimmed.split('_');
-                    if (parts.length >= 2) {
-                      const act = parts[0].toLowerCase();
-                      if (act === 'accept' || act === 'reject') {
-                        action = act;
-                        id = parts[1].split('\n')[0].trim();
-                      }
-                    }
-                  } else {
-                    // Support format: "accept 123456" or "قبول 123456"
-                    const parts = trimmed.split(/\s+/);
-                    if (parts.length >= 2) {
-                      const act = parts[0].toLowerCase();
-                      if (act === 'accept' || act === 'قبول') {
-                        action = 'accept';
-                        id = parts[1].trim();
-                      } else if (act === 'reject' || act === 'رفض') {
-                        action = 'reject';
-                        id = parts[1].trim();
-                      }
-                    }
-                  }
-                }
-              }
-
-              if (action && id) {
-                if (orderId && id.toString() === orderId.toString()) {
-                  if (action === 'accept') setOrderStatus("accepted");
-                  if (action === 'reject') setOrderStatus("rejected");
-                }
-                updateOrderStatusInDb(Number(id), action === 'accept' ? 'accepted' : 'rejected').catch(() => {});
               }
             }
-            lastUpdateIdRef.current = maxUpdateId;
-            setLastUpdateId(maxUpdateId);
+          } else {
+            // Non-order update (ordinary chat message, etc.) - advance safely
+            maxAckUpdateId = Math.max(maxAckUpdateId, updateId);
           }
-        } catch (e) {
-        } finally {
-          isFetching = false;
         }
-      };
 
-      pollUpdates();
-      pollInterval = setInterval(pollUpdates, 2500);
-    }
-    return () => clearInterval(pollInterval);
-  }, [orderSuccess, orderStatus, orderId]);
+        // Confirm processed updates immediately with Telegram so they won't be lost or replayed
+        if (maxAckUpdateId > lastUpdateIdRef.current) {
+          lastUpdateIdRef.current = maxAckUpdateId;
+          try {
+            await fetch(
+              `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${maxAckUpdateId + 1}&limit=1&timeout=0`,
+              { cache: 'no-store' }
+            );
+          } catch {}
+        }
+      } catch (e) {
+        console.error("Telegram polling error:", e);
+      } finally {
+        isFetching = false;
+      }
+    };
 
-  // Checkout timer
+    pollUpdates();
+    const pollInterval = setInterval(pollUpdates, pollDelay);
+
+    return () => {
+      isCancelled = true;
+      clearInterval(pollInterval);
+    };
+  }, [hasActivePendingOrder, isWaitingForMyModalOrder]);
+
+  // Checkout timer (keeps order open & waiting even if countdown hits 0)
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (orderSuccess && timer > 0 && orderStatus === "pending") {
-      interval = setInterval(() => setTimer(prev => prev - 1), 1000);
-    } else if (timer === 0 && orderStatus === "pending") {
-      setTimeout(() => {
-        setSelectedProduct(null);
-        setOrderSuccess(false);
-        setTimer(300);
-      }, 2000);
-    }
+    if (!orderSuccess || timer <= 0 || orderStatus !== "pending") return;
+    const interval = setInterval(() => setTimer((prev) => Math.max(0, prev - 1)), 1000);
     return () => clearInterval(interval);
   }, [orderSuccess, timer, orderStatus]);
 
@@ -460,12 +609,22 @@ export default function App() {
         ultraId: remoteTool === 'ultra' ? ultraId : undefined,
         anyDeskId: remoteTool === 'anydesk' ? anyDeskId : undefined,
         size: selectedSize || undefined,
-      }
+      },
+      apiProvider: selectedProduct.apiProvider,
+      apiServiceId: selectedProduct.apiServiceId,
     };
-    await saveOrderToDb(newOrder);
+    setOrders((prev) => [newOrder, ...prev.filter((o) => o.id !== newOrderId)]);
+    try {
+      localStorage.setItem('ws_last_order_id', String(newOrderId));
+    } catch {}
+    try {
+      await saveOrderToDb(newOrder);
+    } catch (err) {
+      console.error("Error saving order to Firestore:", err);
+    }
 
     try {
-      await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      const tgRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -479,7 +638,12 @@ export default function App() {
           }
         })
       });
-    } catch (e) {}
+      if (!tgRes.ok) {
+        console.error("Telegram sendMessage failed:", tgRes.status);
+      }
+    } catch (e) {
+      console.error("Telegram sendMessage network error:", e);
+    }
     setTimer(300);
     setOrderSuccess(true);
   };
@@ -527,6 +691,8 @@ export default function App() {
     setFormRequiresEmail(false);
     setFormHideQuantity(false);
     setFormTooltip("");
+    setFormApiServiceId("");
+    setFormApiServiceType("SERVER");
     setIsAddingProduct(true);
   };
 
@@ -543,6 +709,8 @@ export default function App() {
     setFormRequiresEmail(!!prod.requiresEmail);
     setFormHideQuantity(!!prod.hideQuantity);
     setFormTooltip(prod.tooltip || "");
+    setFormApiServiceId(prod.apiServiceId || "");
+    setFormApiServiceType(prod.apiServiceType || "SERVER");
     setEditingProduct(prod);
   };
 
@@ -551,6 +719,7 @@ export default function App() {
     if (!formNameAr.trim() || !formImage.trim()) return;
 
     const id = editingProduct ? editingProduct.id : Date.now();
+    const cleanApiServiceId = formApiServiceId.trim();
     const savedItem: Product = {
       ...(editingProduct || {}),
       id,
@@ -566,6 +735,9 @@ export default function App() {
       requiresEmail: formRequiresEmail,
       hideQuantity: formHideQuantity,
       tooltip: formTooltip.trim() || undefined,
+      apiProvider: cleanApiServiceId ? 'gsmmanager' : undefined,
+      apiServiceId: cleanApiServiceId || undefined,
+      apiServiceType: cleanApiServiceId ? formApiServiceType : undefined,
     };
 
     // Optimistic update so admin sees immediate persistence without stale snap reversion
@@ -598,23 +770,162 @@ export default function App() {
     }
   };
 
-  const handleAdminLogin = (e: React.FormEvent) => {
+  const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const customPass = localStorage.getItem('ws_custom_admin_password');
-    const validPasswords = ["15102001Ww", "walidsala7"];
-    if (customPass) validPasswords.push(customPass);
-
-    if (validPasswords.includes(adminPassword.trim())) {
-      setIsAdminLoggedIn(true);
-      sessionStorage.setItem('ws_admin_logged', 'true');
-    } else {
-      alert(t.adminIncorrectPassword);
+    const password = adminPassword.trim();
+    if (!password) return;
+    setAdminAuthBusy(true);
+    setAdminLoginError("");
+    try {
+      const endpoint = adminNeedsSetup ? '/api/admin/claim' : '/api/admin/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        if (data.needsFirstTimeSetup) setAdminNeedsSetup(true);
+        setAdminLoginError(data.error || t.adminIncorrectPassword);
+        return;
+      }
+      setAdminToken(data.token);
+      setAdminNeedsSetup(false);
+      setAdminPassword("");
+    } catch {
+      setAdminLoginError(lang === 'ar' ? 'تعذر الاتصال بالسيرفر' : 'Could not reach server');
+    } finally {
+      setAdminAuthBusy(false);
     }
   };
 
-  const handleAdminLogout = () => {
-    setIsAdminLoggedIn(false);
-    sessionStorage.removeItem('ws_admin_logged');
+  const handleAdminLogout = async () => {
+    if (adminToken) {
+      fetch('/api/admin/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }).catch(() => {});
+    }
+    setAdminToken("");
+    setAdminPassword("");
+    setAdminLoginError("");
+  };
+
+  const handleImportGsmService = async (
+    svc: GsmServiceItem,
+    sellingPriceUsd: number,
+    category: Product['category']
+  ) => {
+    const numericId = Number(`9${svc.serviceId}`);
+    const newProduct: Product = {
+      id: Number.isFinite(numericId) ? numericId : Date.now(),
+      name: svc.name,
+      nameEn: svc.name,
+      priceUsd: sellingPriceUsd,
+      duration: svc.time || undefined,
+      image: './ws-icon.svg',
+      category,
+      isAvailable: true,
+      requiresSN: svc.requiresSN,
+      requiresUsername: svc.requiresUsername,
+      requiresEmail: svc.requiresEmail,
+      hideQuantity: svc.maxQnt <= 1,
+      minQty: svc.minQnt > 0 ? svc.minQnt : undefined,
+      maxQty: svc.maxQnt > 0 ? svc.maxQnt : undefined,
+      tooltip: svc.info || undefined,
+      apiProvider: 'gsmmanager',
+      apiServiceId: svc.serviceId,
+      apiServiceType: svc.serviceType,
+      apiCostUsd: svc.priceUsd,
+      apiGroupName: svc.groupName,
+    };
+    setProducts((prev) => {
+      const exists = prev.some((p) => p.id === newProduct.id);
+      return exists
+        ? prev.map((p) => (p.id === newProduct.id ? newProduct : p))
+        : [newProduct, ...prev];
+    });
+    await saveProductToDb(newProduct);
+  };
+
+  const handleSendOrderToGsmApi = async (order: Order) => {
+    if (!order.apiServiceId || !adminToken) return;
+    setApiOrderBusyId(order.id);
+    setApiOrderMsg(null);
+    try {
+      const res = await fetch('/api/gsm/place-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          apiUrl: gsmSettings.apiUrl,
+          serviceId: order.apiServiceId,
+          imei: order.details.sn || '',
+          quantity: order.quantity || 1,
+          username: order.details.username || '',
+          email: order.details.email || '',
+          comments: `Store Order #${order.id}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setApiOrderMsg({ id: order.id, text: data.error || 'Failed to submit order', isError: true });
+        return;
+      }
+      await updateOrderApiFieldsInDb(order.id, {
+        apiProvider: 'gsmmanager',
+        apiReferenceId: data.referenceId || 'submitted',
+        apiStatus: 'pending',
+      });
+      setApiOrderMsg({
+        id: order.id,
+        text: lang === 'ar'
+          ? `تم الإرسال بنجاح · مرجع #${data.referenceId}`
+          : `Sent · Ref #${data.referenceId}`,
+      });
+    } catch {
+      setApiOrderMsg({ id: order.id, text: lang === 'ar' ? 'خطأ اتصال بالسيرفر' : 'Server error', isError: true });
+    } finally {
+      setApiOrderBusyId(null);
+    }
+  };
+
+  const handleCheckOrderGsmStatus = async (order: Order) => {
+    if (!order.apiReferenceId || !adminToken) return;
+    setApiOrderBusyId(order.id);
+    setApiOrderMsg(null);
+    try {
+      const res = await fetch('/api/gsm/order-status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          apiUrl: gsmSettings.apiUrl,
+          referenceId: order.apiReferenceId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setApiOrderMsg({ id: order.id, text: data.error || 'Status check failed', isError: true });
+        return;
+      }
+      await updateOrderApiFieldsInDb(order.id, {
+        apiStatus: data.status,
+        apiReply: data.code || undefined,
+      });
+      setApiOrderMsg({
+        id: order.id,
+        text: `${data.status}${data.code ? ` · ${data.code}` : ''}`,
+      });
+    } catch {
+      setApiOrderMsg({ id: order.id, text: lang === 'ar' ? 'خطأ اتصال بالسيرفر' : 'Server error', isError: true });
+    } finally {
+      setApiOrderBusyId(null);
+    }
   };
 
   const handleToggleOrder = async (orderId: number, status: OrderStatus) => {
@@ -622,6 +933,13 @@ export default function App() {
       await updateOrderStatusInDb(orderId, status);
     } catch (e) {
       console.error("Error updating order status in Firestore:", e);
+    }
+
+    if (status === 'accepted' && gsmSettings.enabled && gsmSettings.autoSubmitOnAccept) {
+      const targetOrder = orders.find((o) => o.id === orderId);
+      if (targetOrder?.apiServiceId && !targetOrder.apiReferenceId) {
+        handleSendOrderToGsmApi(targetOrder).catch(() => {});
+      }
     }
 
     try {
@@ -1225,7 +1543,7 @@ export default function App() {
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : order.status === 'rejected'
                                 ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
                           }`}
                         >
                           {order.status === 'accepted'
@@ -1380,14 +1698,25 @@ export default function App() {
                 <div className="w-14 h-14 bg-slate-100 dark:bg-white/[0.06] rounded-xl flex items-center justify-center mx-auto text-emerald-500">
                   <Lock size={24} />
                 </div>
-                <h2 className="text-xl font-semibold ">{t.adminLoginTitle}</h2>
+                <h2 className="text-xl font-semibold ">
+                  {adminNeedsSetup
+                    ? isAr ? 'إنشاء كلمة مرور لوحة الإدارة' : 'Set Admin Password'
+                    : t.adminLoginTitle}
+                </h2>
+                {adminNeedsSetup && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isAr
+                      ? 'إعداد أول مرة: اختر كلمة مرور (6 أحرف على الأقل) لتأمين لوحة الإدارة وإعدادات الـ API.'
+                      : 'First-time setup: choose a password (min 6 chars) to protect Admin and API settings.'}
+                  </p>
+                )}
                 <form onSubmit={handleAdminLogin} className="space-y-4">
                   <div className="relative">
                     <input
                       type={showAdminPassword ? "text" : "password"}
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder={t.adminPasswordPlaceholder}
+                      placeholder={adminNeedsSetup ? (isAr ? 'كلمة مرور جديدة...' : 'New password...') : t.adminPasswordPlaceholder}
                       className={`w-full px-4 py-3 bg-slate-50 dark:bg-[#0F1115] rounded-lg border border-slate-200 dark:border-white/10 text-center font-semibold outline-none focus:border-emerald-500 text-neutral-900 dark:text-white ${isAr ? 'pl-11' : 'pr-11'}`}
                     />
                     <button
@@ -1399,11 +1728,15 @@ export default function App() {
                       {showAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                     </button>
                   </div>
+                  {adminLoginError && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{adminLoginError}</p>
+                  )}
                   <button
                     type="submit"
-                    className="w-full py-3 bg-neutral-950 dark:bg-emerald-600 hover:bg-neutral-800 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold text-sm transition-colors cursor-pointer"
+                    disabled={adminAuthBusy}
+                    className="w-full py-3 bg-neutral-950 dark:bg-emerald-600 hover:bg-neutral-800 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-lg font-semibold text-sm transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {t.adminLoginButton}
+                    {adminAuthBusy ? '...' : adminNeedsSetup ? (isAr ? 'حفظ والدخول' : 'Save & Login') : t.adminLoginButton}
                   </button>
                 </form>
               </div>
@@ -1424,7 +1757,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setAdminTab('tools')}
-                        className={`px-4 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
+                        className={`px-3.5 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
                           adminTab === 'tools'
                             ? 'bg-white dark:bg-[#1E222B] text-neutral-950 dark:text-white shadow-xs'
                             : 'text-neutral-600 dark:text-neutral-400'
@@ -1435,13 +1768,24 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setAdminTab('orders')}
-                        className={`px-4 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
+                        className={`px-3.5 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
                           adminTab === 'orders'
                             ? 'bg-white dark:bg-[#1E222B] text-neutral-950 dark:text-white shadow-xs'
                             : 'text-neutral-600 dark:text-neutral-400'
                         }`}
                       >
                         {t.adminManageOrders} ({orders.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdminTab('api')}
+                        className={`px-3.5 py-1.5 rounded-md font-semibold text-xs transition-colors cursor-pointer ${
+                          adminTab === 'api'
+                            ? 'bg-white dark:bg-[#1E222B] text-neutral-950 dark:text-white shadow-xs'
+                            : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
+                      >
+                        GSM API
                       </button>
                     </div>
                     <button
@@ -1646,11 +1990,75 @@ export default function App() {
                                 {isAr ? 'رفض الطلب' : 'Reject Order'}
                               </button>
                             </div>
+
+                            {order.apiServiceId && (
+                              <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-2 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono text-slate-500 dark:text-slate-400">
+                                    GSM API #{order.apiServiceId}
+                                    {order.apiReferenceId ? ` · Ref: ${order.apiReferenceId}` : ''}
+                                    {order.apiStatus ? ` · ${order.apiStatus}` : ''}
+                                  </span>
+                                  {!order.apiReferenceId ? (
+                                    <button
+                                      type="button"
+                                      disabled={apiOrderBusyId === order.id}
+                                      onClick={() => handleSendOrderToGsmApi(order)}
+                                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {apiOrderBusyId === order.id
+                                        ? '...'
+                                        : isAr ? 'إرسال لـ GSM Manager' : 'Send to GSM API'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={apiOrderBusyId === order.id}
+                                      onClick={() => handleCheckOrderGsmStatus(order)}
+                                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      {apiOrderBusyId === order.id
+                                        ? '...'
+                                        : isAr ? 'تحديث حالة API' : 'Check API Status'}
+                                    </button>
+                                  )}
+                                </div>
+                                {order.apiReply && (
+                                  <p className="font-mono text-[11px] p-2 rounded bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                                    {order.apiReply}
+                                  </p>
+                                )}
+                                {apiOrderMsg?.id === order.id && (
+                                  <p
+                                    className={`text-[11px] font-medium ${
+                                      apiOrderMsg.isError
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    {apiOrderMsg.text}
+                                  </p>
+                                )}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
+                )}
+
+                {/* ADMIN VIEW: GSM MANAGER API */}
+                {adminTab === 'api' && (
+                  <GsmApiPanel
+                    lang={lang}
+                    adminToken={adminToken}
+                    settings={gsmSettings}
+                    products={products}
+                    onSaveSettings={saveGsmSettingsToDb}
+                    onImportService={handleImportGsmService}
+                    onEditExistingProduct={openEditProduct}
+                  />
                 )}
               </div>
             )}
@@ -1718,8 +2126,12 @@ export default function App() {
                             {copyStatus === 'order_code' ? t.copied : t.copyCode}
                           </button>
                         </div>
-                        <p className="text-neutral-500 dark:text-neutral-400 text-xs leading-relaxed max-w-[280px] mx-auto">
-                          {t.waitOwner}
+                        <p className="text-neutral-500 dark:text-neutral-400 text-xs leading-relaxed max-w-[300px] mx-auto">
+                          {timer === 0
+                            ? isAr
+                              ? 'لا يزال طلبك قيد المراجعة — ابقَ هنا وسيتم تحديث الحالة تلقائياً فور الرد من تيليجرام، أو تابع لاحقاً من صفحة طلباتي برقم الطلب.'
+                              : 'Your order is still under review — status will update here automatically as soon as admin responds on Telegram, or check Orders later using your Order ID.'
+                            : t.waitOwner}
                         </p>
                       </div>
                     ) : orderStatus === "accepted" ? (
@@ -2307,6 +2719,35 @@ export default function App() {
                   />
                 </div>
 
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-white/10">
+                  <div>
+                    <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                      {isAr ? 'رقم خدمة GSM API (اختياري)' : 'GSM API Service ID (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={formApiServiceId}
+                      onChange={(e) => setFormApiServiceId(e.target.value)}
+                      placeholder="123"
+                      className="w-full p-2.5 bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 rounded-lg font-mono outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-neutral-500 dark:text-neutral-400 font-medium mb-1">
+                      {isAr ? 'نوع خدمة API' : 'API Service Type'}
+                    </label>
+                    <select
+                      value={formApiServiceType}
+                      onChange={(e) => setFormApiServiceType(e.target.value as 'IMEI' | 'SERVER' | 'REMOTE')}
+                      className="w-full p-2.5 bg-white dark:bg-[#171A21] border border-slate-200 dark:border-white/10 rounded-lg outline-none focus:border-emerald-500"
+                    >
+                      <option value="SERVER">SERVER</option>
+                      <option value="IMEI">IMEI</option>
+                      <option value="REMOTE">REMOTE</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div className="space-y-2">
                   {[
                     { label: t.adminProductAvailable, checked: formIsAvailable, onChange: setFormIsAvailable },
@@ -2324,7 +2765,7 @@ export default function App() {
                         type="checkbox"
                         checked={toggle.checked}
                         onChange={(e) => toggle.onChange(e.target.checked)}
-                        className="w-4 h-4 accent-[#C9A45C]"
+                        className="w-4 h-4 accent-emerald-600"
                       />
                     </label>
                   ))}

@@ -1,7 +1,7 @@
 import { Product } from './types';
 
-export const TELEGRAM_BOT_TOKEN = import.meta.env.VITE_TELEGRAM_BOT_TOKEN || "8535410037:AAHxKRQVxe_C25DKgfR9I4VSLr1IQTsCX88";
-export const TELEGRAM_CHAT_ID = import.meta.env.VITE_TELEGRAM_CHAT_ID || "8614222741";
+export const TELEGRAM_BOT_TOKEN = "8535410037:AAHxKRQVxe_C25DKgfR9I4VSLr1IQTsCX88";
+export const TELEGRAM_CHAT_ID = "8614222741";
 export const EXCHANGE_RATE = 50;
 export const CASH_FEE_EGP = 5;
 export const VODAFONE_NUMBER = "01002240615";
